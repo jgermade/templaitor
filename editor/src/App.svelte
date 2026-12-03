@@ -16,6 +16,8 @@
   import Toast from './components/Toast.svelte'
   import DialogHost from './components/DialogHost.svelte'
   import { store } from './stores/editor.svelte.js'
+  import { panels, PANEL_DEFAULTS } from './stores/panels.svelte.js'
+  import Splitter from './components/Splitter.svelte'
   import { api } from './lib/api.js'
   import { session } from './lib/service.svelte.js'
   import ServiceGate from './views/ServiceGate.svelte'
@@ -24,6 +26,11 @@
   let showNew = $state(false)
   let showIssues = $state(false)
   let showText = $state(false)
+
+  // side panels: resizable, remembered; the canvas keeps at least CENTER_MIN px
+  const CENTER_MIN = 360
+  let vw = $state(typeof innerWidth === 'number' ? innerWidth : 1440)
+  $effect(() => { void panels.left; void panels.right; panels.save() })
 
   // hosted service: sign in and pick an organization first (local mode: straight to the editor)
   const gated = $derived(session.isService && (!session.user || !session.activeOrg))
@@ -87,7 +94,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeydown} onbeforeunload={onBeforeUnload} />
+<svelte:window bind:innerWidth={vw} onkeydown={onKeydown} onbeforeunload={onBeforeUnload} />
 
 {#if session.mode === 'unknown'}
   <div class="fatal muted" aria-busy="true">Loading…</div>
@@ -172,8 +179,13 @@
         <CompareView />
       {:else}
         {@const report = store.view === 'preview' || store.view === 'pdf'}
-        <div class="layout" class:with-inspector={(store.view === 'design' && !showText) || report}>
+        {@const right = (store.view === 'design' && !showText) || report}
+        <div class="layout" class:with-inspector={right} style:--left={`${panels.left}px`} style:--right={`${panels.right}px`}>
           <Sidebar />
+          <div class="split-at-left">
+            <Splitter side="left" bind:value={panels.left} initial={PANEL_DEFAULTS.left} min={240}
+              max={Math.max(240, vw - (right ? panels.right : 0) - CENTER_MIN)} label="Resize the structure panel" />
+          </div>
           <div class="center">
             {#if store.view === 'pdf'}
               <PdfView />
@@ -189,6 +201,12 @@
             <!-- always there in Design: the selection's inspector, or the blocks and components to add -->
             {#if store.selected}<Inspector />{:else}<LibraryPanel />{/if}
           {/if}
+          {#if right}
+            <div class="split-at-right">
+              <Splitter side="right" bind:value={panels.right} initial={PANEL_DEFAULTS.right} min={260}
+                max={Math.max(260, vw - panels.left - CENTER_MIN)} label="Resize the side panel" />
+            </div>
+          {/if}
         </div>
       {/if}
     </main>
@@ -202,8 +220,12 @@
 <style>
   .app { display: flex; flex-direction: column; height: 100vh; }
   main { flex: 1; min-height: 0; }
-  .layout { display: grid; grid-template-columns: 400px minmax(0, 1fr); height: 100%; min-height: 0; }
-  .layout.with-inspector { grid-template-columns: 400px minmax(0, 1fr) 340px; }
+  .layout { position: relative; display: grid; grid-template-columns: var(--left) minmax(0, 1fr); height: 100%; min-height: 0; }
+  .layout.with-inspector { grid-template-columns: var(--left) minmax(0, 1fr) var(--right); }
+  /* the splitters are out of the grid flow, on the panels' inner edges */
+  .split-at-left, .split-at-right { position: absolute; top: 0; bottom: 0; width: 0; }
+  .split-at-left { left: var(--left); }
+  .split-at-right { right: var(--right); }
   .a11y { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 1px 6px; color: var(--ok); font-weight: 600; }
   .a11y.warn { color: var(--warn); }
   .a11y.bad { color: var(--danger); }

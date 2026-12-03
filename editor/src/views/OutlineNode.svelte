@@ -73,7 +73,7 @@
     ondragstart={(e) => { drag.item = null; drag.id = node.id; drag.tag = node.tag ?? instance?.comp?.rootTag; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', node.id) }}
     ondragend={() => { drag.id = null; dropWhere = null }}
     ondragover={onDragOver}
-    ondragleave={() => (dropWhere = null)}
+    ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) dropWhere = null }}
     ondrop={onDrop}
     onclick={() => (store.selectedId = node.id)}
     onkeydown={() => {}}

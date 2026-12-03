@@ -49,6 +49,7 @@ export function bridgeMain() {
     #tpl-drop.inside { border: 2px dashed #7c3aed; background: rgba(124, 58, 237, .06); }
     #tpl-drop span { position: absolute; left: 0; top: -20px; background: #7c3aed; color: #fff; font: 600 10px/16px system-ui, sans-serif; padding: 0 6px; border-radius: 3px; white-space: nowrap; }
     #tpl-drop.inside span { top: 2px; left: 2px; }
+    .tpl-droppable { outline: 1px dashed rgba(124, 58, 237, .45) !important; outline-offset: -1px; }
     #tpl-badge { position: absolute; z-index: 99999; pointer-events: none; color: #fff;
       font: 600 10px/16px system-ui, sans-serif; transform: translateY(-100%); display: none; white-space: nowrap; }
   `
@@ -229,7 +230,10 @@ export function bridgeMain() {
     scrollTo(0, y)
   }
 
-  // ── Dropping a component dragged from the editor panel ────────
+  // ── Dropping a block or component dragged from the editor panel ────────
+  // The drag never enters this document: the editor lays a transparent layer over the canvas while
+  // dragging (native drag events into a sandboxed iframe are unreliable across browsers) and sends the
+  // pointer position here (dragmove · dropat); this side finds the target, draws it and answers `drop`.
   let dropTargets = null // { [nodeId]: { before, after, inside } } while a component is dragged
   let dropLabel = ''
   let dropAt = null
@@ -273,29 +277,40 @@ export function bridgeMain() {
     d.firstChild.textContent = `${dropLabel} · ${at.where === 'inside' ? 'inside' : at.where}`
   }
 
-  document.addEventListener('dragover', (e) => {
-    if (!dropTargets || mode !== 'design') return
-    dropAt = dropTargetAt(e.target, e.clientY)
-    showDrop(dropAt)
-    if (!dropAt) return
-    e.preventDefault()
-    e.dataTransfer.dropEffect = 'copy'
-  })
-  document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) showDrop(null) })
-  document.addEventListener('drop', (e) => {
-    if (!dropTargets) return
-    e.preventDefault()
-    const at = dropAt ?? dropTargetAt(e.target, e.clientY)
-    showDrop(null)
-    if (at) post({ type: 'drop', id: at.id, where: at.where })
-  })
+  /** Placeholders: while dragging, every block the item can go into gets a dashed outline */
+  function markDroppable(on) {
+    document.querySelectorAll('.tpl-droppable').forEach(e => e.classList.remove('tpl-droppable'))
+    if (!on || mode !== 'design') return
+    for (const [id, t] of Object.entries(dropTargets || {})) if (t.inside) elsOf(id).forEach(e => e.classList.add('tpl-droppable'))
+  }
+
+  const targetAtPoint = (x, y) => (x == null || !dropTargets || mode !== 'design' ? null : dropTargetAt(document.elementFromPoint(x, y), y))
+
+  // scrolls the canvas when dragging near its top or bottom edge (the wheel does not reach it while dragging)
+  function edgeScroll(y) {
+    const edge = 48
+    if (y < edge) scrollBy(0, -Math.ceil((edge - y) / 3))
+    else if (y > innerHeight - edge) scrollBy(0, Math.ceil((y - innerHeight + edge) / 3))
+  }
 
   addEventListener('message', (e) => {
     const msg = e.data
     if (!msg?.__tpl) return
     if (msg.type === 'logic') { logicItems = msg.items || []; drawLogic() }
-    if (msg.type === 'dragtargets') { dropTargets = msg.targets; dropLabel = msg.label || 'Component' }
-    if (msg.type === 'dragend') { dropTargets = null; dropAt = null; showDrop(null) }
+    if (msg.type === 'dragtargets') { dropTargets = msg.targets; dropLabel = msg.label || 'Component'; markDroppable(true) }
+    if (msg.type === 'dragend') { dropTargets = null; dropAt = null; showDrop(null); markDroppable(false) }
+    if (msg.type === 'dragmove') {
+      if (msg.x != null) edgeScroll(msg.y)
+      dropAt = targetAtPoint(msg.x, msg.y)
+      showDrop(dropAt)
+      post({ type: 'dropstate', ok: !!dropAt })
+    }
+    if (msg.type === 'dropat') {
+      const at = targetAtPoint(msg.x, msg.y) ?? dropAt
+      showDrop(null)
+      markDroppable(false)
+      post({ type: 'drop', id: at?.id ?? null, where: at?.where ?? null })
+    }
     if (msg.type === 'update') { mode = msg.mode; applyUpdate(msg) }
     if (msg.type === 'select') {
       selectedId = msg.id

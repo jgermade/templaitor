@@ -49,6 +49,31 @@
     return () => clearTimeout(t)
   })
 
+  // swipe divider: drag it with the pointer, or focus it and use the arrow keys
+  let stack = $state(null)
+  let dragging = $state(false)
+  const clamp = (v) => Math.round(Math.min(100, Math.max(0, v)))
+  const swipeTo = (e) => {
+    const r = stack.getBoundingClientRect()
+    if (r.width) compare.amount = clamp(((e.clientX - r.left) / r.width) * 100)
+  }
+  function swipeDown(e) {
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    e.currentTarget.focus()
+    dragging = true
+    swipeTo(e)
+  }
+  function swipeKey(e) {
+    const a = compare.amount
+    const step = e.shiftKey ? 10 : 1
+    const next = { ArrowLeft: a - step, ArrowDown: a - step, ArrowRight: a + step, ArrowUp: a + step, PageDown: a - 10, PageUp: a + 10, Home: 0, End: 100 }[e.key]
+    if (next === undefined) return
+    e.preventDefault()
+    compare.amount = clamp(next)
+  }
+
   const canEdit = $derived(!store.isLayout)
   const CODE_TABS = $derived([
     ['mjml', 'MJML', compare.base?.mjml ?? '', store.doc?.mjml ?? '', 'xml', true],
@@ -204,7 +229,7 @@
           </figure>
         </div>
       {:else}
-        <div class="stack" style:width={width ? `${width}px` : null} style:height={`${Math.max(hA, hB)}px`}>
+        <div class="stack" class:dragging bind:this={stack} style:width={width ? `${width}px` : null} style:height={`${Math.max(hA, hB)}px`}>
           {#if pA}<iframe class="a" title="Version A" srcdoc={pA.html} sandbox="allow-same-origin" onload={(e) => fit(e, 'A')}></iframe>{/if}
           {#if pB}
             <iframe
@@ -217,7 +242,25 @@
               style:clip-path={compare.visual === 'swipe' ? `inset(0 0 0 ${compare.amount}%)` : null}
             ></iframe>
           {/if}
-          {#if compare.visual === 'swipe'}<div class="handle" style:left={`${compare.amount}%`} aria-hidden="true"><span>A | B</span></div>{/if}
+          {#if compare.visual === 'swipe'}
+            <div
+              class="handle"
+              style:left={`${compare.amount}%`}
+              role="slider"
+              tabindex="0"
+              aria-label="Swipe position: A on the left, B on the right"
+              aria-orientation="horizontal"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow={compare.amount}
+              aria-valuetext={`${compare.amount}%`}
+              onpointerdown={swipeDown}
+              onpointermove={(e) => dragging && swipeTo(e)}
+              onpointerup={() => (dragging = false)}
+              onpointercancel={() => (dragging = false)}
+              onkeydown={swipeKey}
+            ><span aria-hidden="true">A | B</span></div>
+          {/if}
         </div>
       {/if}
     </div>
@@ -282,8 +325,16 @@
   .stack { position: relative; margin: 0 auto; max-width: 900px; width: 100%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
   .stack iframe { position: absolute; inset: 0 auto auto 0; width: 100%; }
   .stack iframe.difference { mix-blend-mode: difference; }
-  .handle { position: absolute; top: 0; bottom: 0; width: 2px; background: #4338ca; pointer-events: none; }
-  .handle span { position: sticky; top: 8px; display: inline-block; transform: translateX(-50%); background: #4338ca; color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+  /* a 2px line inside a 16px grab area, centered on the swipe position */
+  .handle { position: absolute; top: 0; bottom: 0; width: 16px; transform: translateX(-50%); display: flex; justify-content: center; align-items: flex-start;
+    background: linear-gradient(#4338ca, #4338ca) center / 2px 100% no-repeat; cursor: ew-resize; touch-action: none; user-select: none; }
+  .handle:focus-visible { outline: none; }
+  .handle:focus-visible span { outline: 2px solid #4338ca; outline-offset: 2px; }
+  .handle span { position: sticky; top: 8px; background: #4338ca; color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+  .handle:hover span, .handle:focus-visible span, .dragging .handle span { box-shadow: 0 0 0 3px #c7d2fe; }
+  /* the iframes would swallow the pointer while dragging over them */
+  .stack.dragging iframe { pointer-events: none; }
+  .stack.dragging { cursor: ew-resize; user-select: none; }
   .ctabs button { font-size: 12px; }
   .count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: 11px; text-align: center; }
   .count.zero { background: #f4f4f5; color: #52525b; }

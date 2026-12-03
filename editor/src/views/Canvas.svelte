@@ -54,6 +54,36 @@
     } else post({ type: 'dragend' })
   })
 
+  // While a library item is dragged, a transparent layer over the canvas catches the drag (it is in the
+  // same document as the drag source, so it works in every browser) and forwards the pointer to the
+  // iframe, which draws where the item would land and answers `drop` with the target.
+  let catching = $derived(!!store.drag.item && mode === 'design' && ready)
+  let dropOk = false
+  let pending = null
+  function framePoint(e) {
+    const r = iframe.getBoundingClientRect()
+    const x = e.clientX - r.left - iframe.clientLeft
+    const y = e.clientY - r.top - iframe.clientTop
+    return x < 0 || y < 0 || x > iframe.clientWidth || y > iframe.clientHeight ? { x: null, y: null } : { x, y }
+  }
+  function catchOver(e) {
+    e.preventDefault()
+    e.dataTransfer.dropEffect = dropOk ? 'copy' : 'none'
+    const p = framePoint(e)
+    if (!pending) requestAnimationFrame(() => { post({ type: 'dragmove', ...pending }); pending = null })
+    pending = p
+  }
+  function catchLeave(e) {
+    if (e.currentTarget.contains(e.relatedTarget)) return
+    dropOk = false
+    post({ type: 'dragmove', x: null, y: null })
+  }
+  function catchDrop(e) {
+    e.preventDefault()
+    pending = null
+    post({ type: 'dropat', ...framePoint(e) })
+  }
+
   // variable insertion from the inspector
   $effect(() => {
     const req = store.insertRequest
@@ -87,8 +117,11 @@
         else if (kind === 'c') store.setInner(ref, msg.value)
         break
       }
+      case 'dropstate':
+        dropOk = msg.ok
+        break
       case 'drop':
-        if (dragged && store.dropItem(dragged, msg.id, msg.where)) {
+        if (dragged && msg.id != null && store.dropItem(dragged, msg.id, msg.where)) {
           store.selectSource = 'canvas'
           queueMicrotask(() => (store.selectSource = null))
         }
@@ -114,11 +147,15 @@
 
 <div class="stage" class:mobile={store.device === 'mobile'}>
   <iframe bind:this={iframe} title="Canvas" {srcdoc} sandbox="allow-scripts"></iframe>
+  {#if catching}
+    <div class="catch" role="presentation" ondragover={catchOver} ondragleave={catchLeave} ondrop={catchDrop}></div>
+  {/if}
 </div>
 
 <style>
-  .stage { height: 100%; display: flex; justify-content: center; overflow: hidden; background: #f4f4f5; }
+  .stage { position: relative; height: 100%; display: flex; justify-content: center; overflow: hidden; background: #f4f4f5; }
   iframe { width: 100%; max-width: 100%; height: 100%; border: 0; background: #fff; transition: width .2s; }
+  .catch { position: absolute; inset: 0; z-index: 1; }
   .mobile { padding: 16px 0; }
   .mobile iframe { width: 390px; border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 4px 20px rgba(0,0,0,.08); }
 </style>
