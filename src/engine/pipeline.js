@@ -15,6 +15,7 @@ import { annotateBody } from './design.js'
 import { tryRenderJinja, renderJinja } from './render.js'
 import { normalizeContract, usedVariables, validateData, formatErrors, toJsonSchema } from '../shared/contract.js'
 import { normalizeAttachments } from '../shared/attachments.js'
+import { jinjaToDjango, normalizeSyntax } from '../shared/django.js'
 import { resolveAttachments, renderAttachment, attachmentData } from './attachments.js'
 import { listTemplates, readLinks, readTemplate, templatePaths, toLocale, importedMessages } from './project.js'
 
@@ -148,8 +149,35 @@ export async function compileSource(project, { mjml, i18n = {}, links = {}, lang
   return { locale, langKey, html, text, subject, meta, format, pdf, attachments, warnings, errors, a11y: a11yReport.issues, a11yReport, hasContract, contract, usedVars }
 }
 
-/** Compiles a project template and writes the files to outDir */
-export async function compileTemplate(project, id, { log = console.log, samplePdf = false, validate = false } = {}) {
+/**
+ * The compiled output (of compileSource) in an output syntax: 'jinja2' (as compiled) or 'django'
+ * (the Jinja2 tokens translated to the Django template language; what Django cannot express is kept
+ * and reported in `warnings`).
+ */
+export function toSyntax(r, syntax = 'jinja2') {
+  if (normalizeSyntax(syntax) !== 'django') return { ...r, syntax: 'jinja2' }
+  const warnings = [...r.warnings]
+  const conv = (s) => {
+    const out = jinjaToDjango(s)
+    for (const w of out.warnings) if (!warnings.includes(`Django: ${w}`)) warnings.push(`Django: ${w}`)
+    return out.text
+  }
+  return {
+    ...r,
+    syntax: 'django',
+    html: conv(r.html),
+    text: conv(r.text),
+    subject: conv(r.subject),
+    attachments: r.attachments.map(a => ({ ...a, filename: conv(a.filename), ...(a.url ? { url: conv(a.url) } : {}) })),
+    warnings,
+  }
+}
+
+/**
+ * Compiles a project template and writes the files to outDir.
+ * `syntax`: output syntax, 'jinja2' or 'django' (default: `output.syntax` of the project)
+ */
+export async function compileTemplate(project, id, { log = console.log, samplePdf = false, validate = false, syntax = project.output.syntax } = {}) {
   const tpl = readTemplate(project, id)
   const i18n = tpl.yml ? YAML.parse(tpl.yml) || {} : {}
   const links = readLinks(project)
@@ -167,7 +195,8 @@ export async function compileTemplate(project, id, { log = console.log, samplePd
     files.push(file)
   }
   for (const langKey of langsOf(project, i18n)) {
-    const r = await compileSource(project, { mjml: tpl.mjml, i18n, links, langKey })
+    const compiled = await compileSource(project, { mjml: tpl.mjml, i18n, links, langKey })
+    const r = toSyntax(compiled, syntax)
     const base = path.join(outDir, `${p.name}.${r.locale}`)
     fs.writeFileSync(`${base}.html`, r.html)
     files.push(`${base}.html`)
@@ -183,7 +212,7 @@ export async function compileTemplate(project, id, { log = console.log, samplePd
       files.push(`${base}.pdf.json`)
       if (samplePdf) {
         const demo = fs.existsSync(p.data) ? JSON5.parse(fs.readFileSync(p.data, 'utf8')) : {}
-        const { pdf: sample, engine } = await renderPdf(tryRenderJinja(r.html, demo, []), r.pdf, { staticDir: project.staticDir })
+        const { pdf: sample, engine } = await renderPdf(tryRenderJinja(compiled.html, demo, []), r.pdf, { staticDir: project.staticDir })
         fs.writeFileSync(`${base}.sample.pdf`, sample)
         log?.(`  ✓ ${p.name}.${r.locale}.sample.pdf (${engine})`)
         if (validate) {
@@ -210,7 +239,7 @@ export async function compileTemplate(project, id, { log = console.log, samplePd
   return { files, issues }
 }
 
-export async function compileProject(project, { target, log = console.log, samplePdf = false, validate = false } = {}) {
+export async function compileProject(project, { target, log = console.log, samplePdf = false, validate = false, syntax = project.output.syntax } = {}) {
   const ids = target ? [target] : listTemplates(project).map(t => t.id)
   const all = { files: [], issues: [] }
   if (!target) {
@@ -223,7 +252,7 @@ export async function compileProject(project, { target, log = console.log, sampl
   }
   for (const id of ids) {
     log?.(`\n→ ${id}`)
-    const r = await compileTemplate(project, id, { log, samplePdf, validate })
+    const r = await compileTemplate(project, id, { log, samplePdf, validate, syntax })
     all.files.push(...r.files)
     all.issues.push(...r.issues)
     for (const i of r.issues) log?.(`  [${i.level}] ${i.locale}: ${i.message}`)
@@ -233,9 +262,10 @@ export async function compileProject(project, { target, log = console.log, sampl
 
 /**
  * Preview of a draft (unsaved).
- * mode: 'design' → annotated HTML for the WYSIWYG · 'preview' → rendered with demo data · 'raw' → Jinja2 output
+ * mode: 'design' → annotated HTML for the WYSIWYG · 'preview' → rendered with demo data · 'raw' → compiled
+ * output, without data (in `syntax`: 'jinja2' or 'django')
  */
-export async function previewDraft(project, { mjml, yml = '', data = '{}', langKey, mode = 'preview', kind = 'template' }) {
+export async function previewDraft(project, { mjml, yml = '', data = '{}', langKey, mode = 'preview', kind = 'template', syntax = 'jinja2' }) {
   const warnings = []
   let i18n = {}
   try { i18n = YAML.parse(yml) || {} } catch (e) { warnings.push(`YAML: ${e.message.split('\n')[0]}`) }
@@ -246,7 +276,7 @@ export async function previewDraft(project, { mjml, yml = '', data = '{}', langK
   const r = await compileSource(project, { mjml, i18n, links: readLinks(project), langKey: lang, design: mode === 'design', kind })
   warnings.push(...r.warnings)
 
-  if (mode === 'raw') return { ...r, warnings }
+  if (mode === 'raw') return toSyntax({ ...r, warnings }, syntax)
   // the demo data is an example of the contract: it has to fulfil it
   if (r.hasContract) for (const e of formatErrors(validateData(r.contract, demo))) warnings.push(`Demo data: ${e}`)
   // …and so does what an attached document would get from it in a real send (its contract)

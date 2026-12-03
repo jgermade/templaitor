@@ -14,7 +14,7 @@ import path from 'node:path'
 import YAML from 'yaml'
 import { fileURLToPath } from 'node:url'
 import { loadProject, listTemplates, listComponents, listLayouts, readTemplate, readLinks } from './engine/project.js'
-import { compileProject, compileSource, previewDraft, langsOf } from './engine/pipeline.js'
+import { compileProject, compileSource, previewDraft, langsOf, toSyntax } from './engine/pipeline.js'
 import { renderMessage, renderAttachments, renderPdfDocument, resolveLang, templateSchema } from './engine/message.js'
 import { listVersions, readVersion, resolveVersion } from './engine/versions.js'
 import { renderJinja } from './engine/render.js'
@@ -66,17 +66,20 @@ export function createEngine({ cwd = BUNDLED_PROJECT, overrides = {}, fetch: fet
     /** JSON Schema of the template's data contract (`data:` in its frontmatter), or null */
     schema: (id, { version } = {}) => templateSchema(project, id, { version }),
 
-    /** The Jinja2 output of a template in one language, without data (for a Jinja2 backend) */
-    async compile(id, { lang } = {}) {
+    /**
+     * The compiled output of a template in one language, without data, for a backend that renders it:
+     *   syntax: 'jinja2' (minijinja, Jinja2, Tera…) or 'django' (default: output.syntax of the project)
+     */
+    async compile(id, { lang, syntax = project.output.syntax } = {}) {
       const tpl = readTemplate(project, id)
       const i18n = YAML.parse(tpl.yml || '') || {}
       const langKey = resolveLang(project, langsOf(project, i18n), lang)
-      const r = await compileSource(project, { mjml: tpl.mjml, i18n, langKey, links: readLinks(project) })
-      return { format: r.format, locale: r.locale, subject: r.subject, html: r.html, text: r.text, attachments: r.attachments, warnings: r.warnings }
+      const r = toSyntax(await compileSource(project, { mjml: tpl.mjml, i18n, langKey, links: readLinks(project) }), syntax)
+      return { syntax: r.syntax, format: r.format, locale: r.locale, subject: r.subject, html: r.html, text: r.text, attachments: r.attachments, warnings: r.warnings }
     },
 
     /** Writes the compiled output of every template (or one) to `outDir` → { files, issues } */
-    build: ({ id, log = null } = {}) => compileProject(project, { target: id, log }),
+    build: ({ id, log = null, syntax } = {}) => compileProject(project, { target: id, log, ...(syntax ? { syntax } : {}) }),
 
     /** Versions of a template (git history, or the snapshot shipped with a deployment) */
     versions: async (id, { kind = 'template', limit } = {}) => (await listVersions(project, id, kind, { limit })).versions,
@@ -87,8 +90,9 @@ export function createEngine({ cwd = BUNDLED_PROJECT, overrides = {}, fetch: fet
 // building blocks
 export {
   loadProject, listTemplates, listComponents, listLayouts, readTemplate,
-  compileProject, compileSource, previewDraft, renderJinja,
+  compileProject, compileSource, toSyntax, previewDraft, renderJinja,
   renderMessage, renderAttachments, renderPdfDocument,
   listVersions, readVersion, resolveVersion,
 }
 export { createHandler } from './server/server.js'
+export { jinjaToDjango } from './shared/django.js'

@@ -17,6 +17,7 @@ locales:
 output:
   text: true                  # writes <name>.<locale>.txt
   subject: true               # writes <name>.<locale>.subject.txt
+  syntax: jinja2              # compiled output syntax: jinja2 or django (`compile --syntax` overrides it)
 
 # PDF: rendering engine (weasyprint · prince · chromium · auto). weasyprint and prince produce PDF/UA-1.
 pdf:

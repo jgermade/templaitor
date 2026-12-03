@@ -23,6 +23,15 @@ import { confirmDialog } from '../lib/dialogs.svelte.js'
 
 const EXACT_T = /^\$t\(\s*['"]([^'"]+)['"]\s*\)$/
 
+export const SYNTAX_LABELS = { jinja2: 'Jinja2', django: 'Django' }
+
+function readSyntax() {
+  try {
+    const v = localStorage.getItem('tpl:syntax')
+    return v in SYNTAX_LABELS ? v : null
+  } catch { return null }
+}
+
 class EditorStore {
   project = $state(null)
   templates = $state([])
@@ -46,6 +55,7 @@ class EditorStore {
   lastSentUrl = $state(null) // link to the last sent email (e.g. in Mailpit)
   previewNonce = $state(0) // forces a preview reload (e.g. after editing a layout)
   pdfEngine = $state(null) // engine chosen in the PDF view (null = the template's/config's)
+  syntax = $state(readSyntax()) // output syntax chosen in the editor: 'jinja2' | 'django' (null = the project's output.syntax)
   pdfEngineUsed = $state(null)
   pdfValidation = $state(null) // { status: 'running' | 'done' | 'error', result, error, stale }
   history = $state([])
@@ -186,12 +196,20 @@ class EditorStore {
     }
   }
 
+  /** Syntax of the compiled output (Code › Output and Compile): the editor's choice, else the project's */
+  get outputSyntax() { return this.syntax ?? this.project?.syntax ?? 'jinja2' }
+
+  setSyntax(value) {
+    this.syntax = value
+    try { localStorage.setItem('tpl:syntax', value) } catch {}
+  }
+
   async compile() {
     try {
       if (this.dirty) await this.save()
-      const r = await api.compile(this.isTemplate ? this.doc?.id : undefined)
+      const r = await api.compile(this.isTemplate ? this.doc?.id : undefined, this.outputSyntax)
       const warn = r.issues.length ? ` · ${r.issues.length} warning(s)` : ''
-      this.notify(`Compiled: ${r.files.length} file(s) in ${this.project.outDir}/${warn}`, r.issues.length ? 'warn' : 'success')
+      this.notify(`Compiled (${SYNTAX_LABELS[this.outputSyntax]}): ${r.files.length} file(s) in ${this.project.outDir}/${warn}`, r.issues.length ? 'warn' : 'success')
     } catch (e) {
       this.notify(e.message, 'error')
     }

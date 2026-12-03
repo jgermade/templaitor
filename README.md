@@ -101,7 +101,7 @@ In another project:
 
 ```bash
 npx templaitor editor --cwd path/to/project     # visual editor
-npx templaitor compile --cwd path/to/project    # compile (--watch, --strict)
+npx templaitor compile --cwd path/to/project    # compile (--watch, --strict, --syntax django, --out-dir)
 npx templaitor new group/name --layout base.layout.mjml
 ```
 
@@ -136,6 +136,7 @@ await mailer.sendMail({ to, subject: msg.subject, html: msg.html, text: msg.text
 
 const { pdf } = await engine.pdf('documents/invoice', { lang: 'en', data })   // Buffer (PDF/UA-1 with WeasyPrint)
 const jinja = await engine.compile('orders/order-confirmation', { lang: 'en' }) // Jinja2 output, no data
+const django = await engine.compile('orders/order-confirmation', { lang: 'en', syntax: 'django' }) // Django output
 await engine.schema('orders/order-confirmation')      // its data contract as JSON Schema (render() checks it: 422)
 await engine.versions('orders/order-confirmation')    // [{ number, rev, message, author, date }]
 ```
@@ -185,6 +186,7 @@ locales:                 # language key in the .yml → locale ($lang and file n
 output:
   text: true             # writes .txt
   subject: true          # writes .subject.txt
+  syntax: jinja2         # jinja2 (default) or django: syntax of the compiled output (see below)
 pdf:
   engine: auto           # weasyprint · prince · chromium · auto
 smtp:                    # optional: editor "Send" button (e.g. Mailpit)
@@ -209,6 +211,27 @@ smtp:                    # optional: editor "Send" button (e.g. Mailpit)
 Resolution is recursive (a `$t` may contain other commands). Everything Jinja2 (`{{ }}`, `{% %}`,
 `{# #}`) is protected from the MJML compiler and reaches the HTML, TXT and subject intact.
 For Jinja2 blocks between sections use `<mj-raw>{% if … %}</mj-raw>`.
+
+### Output syntax: Jinja2 or Django
+
+Templates are always written (and previewed) in Jinja2. The compiled output can be exported in **Jinja2**
+(default; minijinja, Jinja2, Tera…) or in the **Django template language**, to choose:
+
+- `output.syntax: django` in `templaitor.config.yml` (the project default);
+- `templaitor compile --syntax django [--out-dir dist/django]` (one run per syntax to keep both);
+- `engine.compile(id, { syntax: 'django' })` / `engine.build({ syntax: 'django' })` in the library;
+- in the editor, **Code › Output** shows the compiled HTML / text / subject with a *Jinja2 · Django* choice,
+  which **Compile** also uses.
+
+The translation (`src/shared/django.js`, exported as `jinjaToDjango`) covers what Django can express:
+`a['b']` / `a[0]` → `a.b` / `a.0`, `x.items()` → `x.items`, filters (`default('x')` → `default:"x"`, `round(2)` →
+`floatformat:2`, `truncate(n)` → `truncatechars:n`, `join`, `capitalize` → `capfirst`, `upper`, `length`…),
+`true`/`none` → `True`/`None`, `is defined` / `is none` / `is divisibleby`, `{% for %}` with `{% else %}` →
+`{% empty %}`, `| reverse` → `reversed`, `loop.index` → `forloop.counter`, `{% raw %}` → `{% verbatim %}`,
+`{% with %}`, `{% autoescape %}`, multi-line comments and whitespace control. What Django cannot express
+(arithmetic, `~`, inline `if`, `{% set %}`, macros, parentheses in conditions, filters with no equivalent such as
+`trim` or `replace`) is kept as written and reported as a `Django:` warning; filters that are not Jinja2
+built-ins are kept by name (register them as Django filters too).
 
 ## Reusable components
 
@@ -277,7 +300,7 @@ pdf:
 ---
 ```
 
-- `templaitor compile` writes `<name>.<locale>.html` (Jinja2 + `@page` paged-media CSS) and
+- `templaitor compile` writes `<name>.<locale>.html` (Jinja2 — or Django — + `@page` paged-media CSS) and
   `<name>.<locale>.pdf.json` (engine, page and per-engine options) so the backend can render the PDF with
   its data at runtime. `compile --pdf` adds `<name>.<locale>.sample.pdf` with the demo data and
   `compile --validate` also validates them with veraPDF.

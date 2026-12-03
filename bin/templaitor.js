@@ -7,11 +7,13 @@ import { compileProject, renderDraftPdf } from '../src/engine/pipeline.js'
 import { closePdfBrowser, listEngines, resolveEngine } from '../src/engine/pdf.js'
 import { validatePdf, verapdfRunner } from '../src/engine/verapdf.js'
 
-const HELP = `templaitor — MJML templates → HTML/TXT with Jinja2, and PDF documents
+const HELP = `templaitor — MJML templates → HTML/TXT with Jinja2 (or Django), and PDF documents
 
 Usage:
   templaitor compile [template] [--watch]    Compile all templates (or one) to outDir
                      [--pdf] [--validate]    …also render sample PDFs (demo data) and validate them
+                     [--syntax jinja2|django]  Output syntax (default: output.syntax of the config, jinja2)
+                     [--out-dir <dir>]       Write to another folder (e.g. one output per syntax)
   templaitor pdf <template> [--lang es] [--data data.json5] [-o out.pdf] [--engine weasyprint] [--validate]
                                               Render a PDF template (and validate it with veraPDF)
   templaitor validate <file.pdf> [--flavour ua1]
@@ -59,7 +61,8 @@ async function main() {
     return
   }
 
-  const project = loadProject(cwd)
+  const outDir = flag('out-dir')
+  const project = loadProject(cwd, typeof outDir === 'string' ? { outDir: path.resolve(outDir) } : {})
 
   if (cmd === 'types') {
     // TypeScript declarations of the data contracts → stdout or --out file
@@ -91,8 +94,9 @@ async function main() {
 
   if (cmd === 'compile') {
     const run = async () => {
-      const { files, issues } = await compileProject(project, { target, samplePdf: !!flag('pdf') || !!flag('validate'), validate: !!flag('validate') })
-      console.log(`\n${files.length} file(s) in ${path.relative(process.cwd(), project.outDir) || '.'}` +
+      const syntax = typeof flag('syntax') === 'string' ? flag('syntax') : undefined
+      const { files, issues } = await compileProject(project, { target, samplePdf: !!flag('pdf') || !!flag('validate'), validate: !!flag('validate'), syntax })
+      console.log(`\n${files.length} file(s) in ${path.relative(process.cwd(), project.outDir) || '.'} (${syntax || project.output.syntax})` +
         (issues.length ? ` · ${issues.length} warning(s)` : ''))
       return issues
     }

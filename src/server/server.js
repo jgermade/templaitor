@@ -39,6 +39,7 @@ export function createRoutes(project) {
       defaultLocale: project.defaultLocale,
       templatesDir: path.relative(project.cwd, project.templatesDir),
       outDir: path.relative(project.cwd, project.outDir),
+      syntax: project.output.syntax,
       layouts: listMjmlFiles(project.layoutsDir),
       files: [
         ...listMjmlFiles(project.layoutsDir).map(f => rel(project, path.join(project.layoutsDir, f))),
@@ -105,11 +106,11 @@ export function createRoutes(project) {
     },
 
     'POST /api/preview': ({ body }) => previewDraft(project, {
-      mjml: body.mjml, yml: body.yml, data: body.data, langKey: body.lang, mode: body.mode, kind: previewKind(body.kind),
+      mjml: body.mjml, yml: body.yml, data: body.data, langKey: body.lang, mode: body.mode, kind: previewKind(body.kind), syntax: body.syntax || undefined,
     }),
 
     'POST /api/compile': async ({ body }) => {
-      const r = await compileProject(project, { target: body?.id, log: null, samplePdf: !!body?.samplePdf })
+      const r = await compileProject(project, { target: body?.id, log: null, samplePdf: !!body?.samplePdf, ...(body?.syntax ? { syntax: body.syntax } : {}) })
       return { files: r.files.map(f => path.relative(project.cwd, f)), issues: r.issues }
     },
 
