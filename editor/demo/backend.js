@@ -206,7 +206,12 @@ export async function startBackend() {
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : null
     const url = new URL(request ? request.url : String(input), location.href)
-    if (url.origin !== location.origin || !/^\/(api|auth)\//.test(url.pathname)) return realFetch(input, init)
+    // The editor calls relative URLs (`api/…`, `auth/…`), so on GitHub Pages they resolve under the page's
+    // directory (e.g. /templaitor/demo/api/project): route them by their path relative to it.
+    const base = new URL('./', location.href).pathname
+    const rel = url.pathname.startsWith(base) ? `/${url.pathname.slice(base.length)}` : url.pathname
+    if (url.origin !== location.origin || !/^\/(api|auth)\//.test(rel)) return realFetch(input, init)
+    url.pathname = rel
     const method = String(init?.method || request?.method || 'GET').toUpperCase()
     try {
       return await handle(url, method, init, request)
