@@ -28,7 +28,7 @@ async function start() {
     dialog.showModal()
     dialog.addEventListener('close', async () => {
       if (dialog.returnValue !== 'reset') return
-      await fetch('/api/demo/reset', { method: 'POST' })
+      await fetch('api/demo/reset', { method: 'POST' })
       location.hash = ''
       location.reload()
     }, { once: true })
