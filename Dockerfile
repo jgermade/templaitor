@@ -16,8 +16,8 @@ RUN npm run build && mkdir -p .templaitor
 FROM debian:bookworm-slim AS a11y-pdf
 ARG A11Y_PDF_VERSION=0.1.0
 # SHA-256 of the release archives (pinned: a replaced release asset fails the build)
-ARG A11Y_PDF_SHA256_AMD64=
-ARG A11Y_PDF_SHA256_ARM64=
+ARG A11Y_PDF_SHA256_AMD64=db7811a154dced88a9a32a8dc6a414c2e56144d351f124c2797124dca4429363
+ARG A11Y_PDF_SHA256_ARM64=afa8f96047223a49f8a9d125ce3ec367349dabadb814f842f1cecdd9cf7e2341
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
  && case "${TARGETARCH:-amd64}" in \

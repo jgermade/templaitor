@@ -48,8 +48,8 @@ gantt
     section Later
     a11y-pdf release workflow (a11y-pdf)    :done, l1, 2026-12-05, 1d
     a11y-pdf as a PDF engine                :done, l3, 2026-12-05, 1d
-    Release v0.1.0 (owner runs it)          :l4, after l3, 1d
-    Binary in Dockerfile and setup script   :l2, after l4, 1d
+    Release v0.1.0 (owner runs it)          :done, l4, after l3, 1d
+    Binary in Dockerfile and CI             :done, l2, after l4, 1d
 ```
 
 ## Status (2026-12-05, later)
@@ -58,3 +58,11 @@ The PDF engine came before the Docker download: a11y-pdf's renderer paginates (m
 running elements), so `pdf.engine: a11y-pdf` works with a locally built or installed binary. The Dockerfile
 and setup script download the release binary once the owner publishes v0.1.0 (Actions → Release on a11y-pdf's
 `main`).
+
+## Status (2026-12-05, release)
+
+a11y-pdf v0.1.0 is published (after two workflow fixes there: the retired `macos-13` runner, and the staging
+directory uploaded with the archives). The Docker image installs its static musl binary (amd64 and arm64,
+pinned by version and SHA-256 in the `Dockerfile`), and CI installs the same binary for `npm test`, so the
+a11y-pdf engine and validator tests run with the real binary, and the Docker smoke test renders and validates
+the invoice with it. `site/setup.sh` is unchanged: it installs templaitor's own bundle, not the PDF tools.
