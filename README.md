@@ -57,7 +57,8 @@ helm install templaitor oci://ghcr.io/jgermade/charts/templaitor -n templaitor -
 ```
 
 The binary bundle covers the CLI, the local editor and `templaitor serve`; PDFs still need an engine on the
-machine (`pip install weasyprint`). The Docker image ships WeasyPrint. Helm chart values:
+machine (`pip install weasyprint`, or a11y-pdf). The Docker image ships WeasyPrint and a11y-pdf (the release
+binary pinned in the `Dockerfile` by version and SHA-256; the hosted service validates PDF/UA-1 with it). Helm chart values:
 [`deploy/helm/templaitor/values.yaml`](deploy/helm/templaitor/values.yaml) — SQLite (default) runs one
 replica with a `ReadWriteOnce` PVC; more replicas need `config.database.driver=postgres` and
 `config.storage=db` (the chart refuses other combinations). `TEMPLAITOR_SECRET` is generated on install and
@@ -311,7 +312,7 @@ A template is a PDF document when its frontmatter has `format: pdf`. It uses the
 format: pdf
 layout: document.layout.mjml      # document layout: <mj-body width="680px"> (A4 with 15 mm margins)
 pdf:
-  engine: weasyprint              # optional: weasyprint · prince · chromium · auto
+  engine: weasyprint              # optional: weasyprint · prince · a11y-pdf · chromium · auto
   size: A4                        # A4 · A5 · A3 · Letter · Legal
   orientation: portrait           # portrait · landscape
   margin: 15mm                    # or { top, right, bottom, left }
@@ -686,11 +687,13 @@ examples/demo/             demo project (starter of new organizations)
   the edits are not in it. Without a PDF engine the script warns and the demo answers `501` (CI uses
   `--strict`). Sending email and remote attachments need a server and answer `501`.
 - **`build.yml`** (push to `main`, pull requests, manual, reusable): installs dependencies, installs
-  WeasyPrint and veraPDF so the tests validate the demo PDF against PDF/UA-1, runs the tests, builds the
+  WeasyPrint, veraPDF and a11y-pdf (the version the `Dockerfile` pins) so the tests render the demo PDF with
+  every engine and validate it against PDF/UA-1, runs the tests, builds the
   editor, the site, the binary bundles (`scripts/build-binary.mjs`, smoke-tested: `version`, `compile`,
   `serve`) and the Helm chart (`helm lint` + render checks), and uploads two artifacts: `build` (npm package
   `.tgz`, editor `.zip`, `templaitor-<os>-<arch>.tar.gz` + `.sha256`, `templaitor-chart-<version>.tgz`) and
-  `site`. A second job builds the Docker image and smoke-tests it (`/healthz`, a PDF with WeasyPrint).
+  `site`. A second job builds the Docker image and smoke-tests it (`/healthz`, a PDF with WeasyPrint, a
+  PDF rendered and validated with a11y-pdf).
 - **`release.yml`** (manual, input `version`: `patch` · `minor` · `major`): computes the next version,
   runs `build.yml` with it, commits the version bump, tags `vX.Y.Z`, creates the GitHub release with the
   build attached, pushes the Docker image to `ghcr.io/jgermade/templaitor` (`X.Y.Z`, `X.Y`, `latest`;

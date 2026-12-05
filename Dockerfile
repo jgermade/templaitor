@@ -1,5 +1,6 @@
 # templaitor hosted service (templaitor serve): users, organizations, editor per org and send API.
-# PDFs are rendered with WeasyPrint (PDF/UA-1) inside a sandbox.
+# PDFs are rendered with WeasyPrint (PDF/UA-1) inside a sandbox, or with a11y-pdf, which also validates them
+# against PDF/UA-1 (no Java or Docker needed).
 # It ships the templates of this repository: TEMPLAITOR_PROJECT=/app serves only them (project mode).
 
 # ── build: editor bundle ──
@@ -10,6 +11,26 @@ RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY . .
 # .templaitor/versions.json (version history of the templates) when `templaitor versions export` ran before
 RUN npm run build && mkdir -p .templaitor
+
+# ── a11y-pdf: PDF/UA-1 renderer and validator, a static binary from its GitHub release ──
+FROM debian:bookworm-slim AS a11y-pdf
+ARG A11Y_PDF_VERSION=0.1.0
+# SHA-256 of the release archives (pinned: a replaced release asset fails the build)
+ARG A11Y_PDF_SHA256_AMD64=
+ARG A11Y_PDF_SHA256_ARM64=
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+ && case "${TARGETARCH:-amd64}" in \
+      amd64) target=x86_64-unknown-linux-musl; sha="$A11Y_PDF_SHA256_AMD64" ;; \
+      arm64) target=aarch64-unknown-linux-musl; sha="$A11Y_PDF_SHA256_ARM64" ;; \
+      *) echo "a11y-pdf: no release binary for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && name="a11y-pdf-${A11Y_PDF_VERSION}-${target}" \
+ && curl -fsSL -o /tmp/a11y-pdf.tar.gz "https://github.com/jgermade/a11y-pdf/releases/download/v${A11Y_PDF_VERSION}/${name}.tar.gz" \
+ && echo "${sha}  /tmp/a11y-pdf.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/a11y-pdf.tar.gz -C /tmp \
+ && install -m 0755 "/tmp/${name}/a11y-pdf" /usr/local/bin/a11y-pdf \
+ && /usr/local/bin/a11y-pdf --version
 
 # ── runtime ──
 FROM node:22-bookworm-slim
@@ -24,6 +45,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git python3 python3-venv libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core fonts-liberation \
  && python3 -m venv /opt/weasyprint && /opt/weasyprint/bin/pip install --no-cache-dir 'weasyprint>=62' \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
+COPY --from=a11y-pdf /usr/local/bin/a11y-pdf /usr/local/bin/a11y-pdf
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
