@@ -38,7 +38,7 @@ test('django: variables, filters, conditions and loops are translated', () => {
 
 test('django: what Django cannot express is kept and reported', () => {
   for (const src of ['{{ a ~ b }}', '{{ a + 1 }}', "{{ 'a' if b else 'c' }}", '{% set x %}', '{{ x | trim }}',
-    '{% if (a or b) == c %}{% endif %}', '{{ loop.length }}', '{{ f(x) }}', '{{ d[key] }}']) {
+    '{% if (a or b) == c %}{% endif %}', '{{ loop.previtem }}', '{{ f(x) }}', '{{ d[key] }}']) {
     const r = jinjaToDjango(src)
     assert.equal(r.text, src)
     assert.equal(r.warnings.length, 1, src)
@@ -75,6 +75,26 @@ test('django: {% set %} becomes {% with %}, closed where its block or branch end
   assert.equal(branch.text, '{% if a %}{% with z=1 %}{{ z }}{% endwith %}{% elif b %}{% with z=2 %}{% endwith %}{% else %}{% endif %}')
   assert.match(branch.warnings[0], /only visible until the end of that branch/)
   assert.match(jinjaToDjango('{% set q %}x{% endset %}').warnings[0], /block assignments/)
+})
+
+test('django: macros are inlined; loop.length and loop.cycle', () => {
+  const m = "{% macro badge(text, color='#333') %}<b style=\"color:{{ color }}\">{{ text | upper }}</b>{% endmacro %}"
+  assert.equal(dj(`${m}{{ badge(user.name) }}|{{ badge('a, b', color='red') }}`),
+    '{% with text=user.name color="#333" %}<b style="color:{{ color }}">{{ text|upper }}</b>{% endwith %}|' +
+    '{% with text="a, b" color="red" %}<b style="color:{{ color }}">{{ text|upper }}</b>{% endwith %}')
+  // a missing argument without a default is empty (Jinja2's undefined prints nothing); macros calling macros
+  assert.equal(dj('{% macro row(i) %}<td>{{ i.n }}</td>{% endmacro %}{% macro tbl(l, x) %}{% for i in l %}{{ row(i) }}{% endfor %}{% endmacro %}{{ tbl(items) }}'),
+    '{% with l=items x="" %}{% for i in l %}{% with i=i %}<td>{{ i.n }}</td>{% endwith %}{% endfor %}{% endwith %}')
+  assert.equal(dj('{% macro hi() %}hi{% endmacro %}{{ hi() }}'), 'hi')
+  assert.match(jinjaToDjango('{% macro m(a) %}{{ a }}{% endmacro %}{{ m(1, 2) }}').warnings[0], /too many arguments/)
+  assert.match(jinjaToDjango('{% macro w() %}{{ caller() }}{% endmacro %}').warnings[0], /caller\(\)/)
+  assert.equal(dj('{% raw %}{% macro x() %}{% endmacro %}{% endraw %}'), '{% verbatim %}{% macro x() %}{% endmacro %}{% endverbatim %}')
+
+  assert.equal(dj('{% for i in items | reverse %}{{ loop.index }}/{{ loop.length }}{% endfor %}'),
+    '{% for i in items reversed %}{{ forloop.counter }}/{{ items|length }}{% endfor %}')
+  assert.equal(dj("{% for i in items %}<tr class=\"{{ loop.cycle('odd', 'even') }}\">{% endfor %}"),
+    '{% for i in items %}<tr class="{% cycle "odd" "even" %}">{% endfor %}')
+  assert.match(jinjaToDjango('{{ loop.length }}').warnings[0], /outside a \{% for %\}/)
 })
 
 test("django: the backend's own filters (output.django) are kept or renamed, with {% load %}", () => {

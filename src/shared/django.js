@@ -18,7 +18,10 @@
 //   the backend's own filters (options.filters), with {% load %} of their libraries (options.load)
 //   {# multi-line #} → {% comment %} … {% endcomment %} · whitespace control ({%- -%}) is dropped
 //
-// What Django cannot express (arithmetic, ~, inline if, block {% set %}, macros, filters without an equivalent…)
+//   macros: definitions removed, each {{ call(…) }} replaced by the body in a {% with %} of its parameters
+//   loop.length → <the loop's iterable>|length · {{ loop.cycle('a', 'b') }} → {% cycle "a" "b" %}
+//
+// What Django cannot express (arithmetic, ~, inline if, block {% set %}, caller(), filters without an equivalent…)
 // is kept as written and reported as a warning: Django would refuse to load it.
 //
 // Browser-safe (no Node imports).
@@ -186,6 +189,12 @@ function operand(e, ctx) {
       return e.name
     case 'attr': {
       if (e.e.k === 'var' && e.e.name === 'loop') {
+        if (e.name === 'length') {
+          // the length of what the innermost {% for %} iterates
+          const loop = [...ctx.stack].reverse().find(b => b.name === 'for')
+          if (!loop) fail('loop.length outside a {% for %}')
+          return `${loop.iter}|length`
+        }
         if (!LOOP[e.name]) fail(`loop.${e.name}`)
         return `forloop.${LOOP[e.name]}`
       }
@@ -411,11 +420,13 @@ function tag(body, ctx) {
       if (!p.done()) fail(`unexpected "${p.peek().v}"`)
       let reversed = ''
       if (iter.k === 'filter' && iter.name === 'reverse' && !iter.args.length) { iter = iter.e; reversed = ' reversed' }
+      const it = operand(iter, ctx)
       push('for')
-      return `{% for ${targets.join(', ')} in ${operand(iter, ctx)}${reversed} %}`
+      top().iter = it
+      return `{% for ${targets.join(', ')} in ${it}${reversed} %}`
     }
     case 'with': {
-      const pairs = rest.split(',').map(s => s.trim()).filter(Boolean).map((pair) => {
+      const pairs = splitTop(rest).map(s => s.trim()).filter(Boolean).map((pair) => {
         const w = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]+)$/.exec(pair)
         if (!w) fail('with (expected name = value)')
         return `${w[1]}=${operand(parseExpr(w[2]), ctx)}`
@@ -462,13 +473,22 @@ export function jinjaToDjango(source, options = {}) {
   const warn = (m) => { if (!warnings.includes(m)) warnings.push(m) }
   const ctx = { stack: [], root: { name: null, withs: 0 }, warn, filters, used: new Set() }
   let raw = false
-  const text = String(source ?? '').replace(TOKEN_RE, (match, v, t, c) => {
+  const text = expandMacros(String(source ?? ''), warn).replace(TOKEN_RE, (match, v, t, c) => {
     // {% raw %} … {% endraw %}: kept verbatim
     if (raw && t != null && trim(t).trim() === 'endraw') { raw = false; return '{% endverbatim %}' }
     if (raw) return match
     try {
       if (c != null) return c.includes('\n') ? `{% comment %}${c}{% endcomment %}` : `{#${c}#}`
-      if (v != null) return `{{ ${operand(parseExpr(trim(v)), ctx)} }}`
+      if (v != null) {
+        const e = parseExpr(trim(v))
+        // {{ loop.cycle('odd', 'even') }} → {% cycle "odd" "even" %}
+        if (e.k === 'call' && e.e.k === 'attr' && e.e.name === 'cycle' && e.e.e.k === 'var' && e.e.e.name === 'loop') {
+          if (!ctx.stack.some(b => b.name === 'for')) fail('loop.cycle outside a {% for %}')
+          if (!e.args.length) fail('loop.cycle() without values')
+          return `{% cycle ${e.args.map(a => argument(a, ctx)).join(' ')} %}`
+        }
+        return `{{ ${operand(e, ctx)} }}`
+      }
       const body = trim(t)
       if (/^raw$/.test(body.trim())) { raw = true; return '{% verbatim %}' }
       return tag(body, ctx)
@@ -504,6 +524,100 @@ export function normalizeDjangoOptions(value = {}) {
   const load = (Array.isArray(v.load) ? v.load : v.load ? String(v.load).split(/[\s,]+/) : []).map(String).filter(Boolean)
   for (const l of load) if (!/^[A-Za-z_][\w.]*$/.test(l)) throw new Error(`output.django.load: invalid library name "${l}"`)
   return { filters, load }
+}
+
+// ── Macros ───────────────────────────────────────────────────────
+// Django has no macros: a definition ({% macro name(a, b='x') %}…{% endmacro %}) is removed and each call
+// ({{ name(1, b=2) }}) is replaced by its body, with the arguments as {% with %} variables — written in Jinja2,
+// so the main pass translates them like the rest. Calls inside macros are expanded too (up to MACRO_DEPTH).
+
+const MACRO_RE = /\{%[-+]?\s*macro\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)\s*[-+]?%\}([\s\S]*?)\{%[-+]?\s*endmacro\s*[-+]?%\}/g
+const RAW_RE = /(\{%[-+]?\s*raw\s*[-+]?%\}[\s\S]*?\{%[-+]?\s*endraw\s*[-+]?%\})/
+const MACRO_DEPTH = 5
+
+/** Splits on the commas that are not inside quotes or brackets */
+function splitTop(src) {
+  const out = []
+  let depth = 0
+  let quote = null
+  let cur = ''
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]
+    if (quote) {
+      cur += ch
+      if (ch === '\\') { cur += src[++i] ?? ''; continue }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if ('([{'.includes(ch)) depth++
+    else if (')]}'.includes(ch)) depth--
+    if (ch === ',' && depth === 0) { out.push(cur); cur = ''; continue }
+    cur += ch
+  }
+  if (cur.trim()) out.push(cur)
+  return out
+}
+
+/** `(…)` closes at the end of `src` (the call's argument list is the whole rest) */
+function balancedCall(src) {
+  const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*)\)$/.exec(src.trim())
+  if (!m) return null
+  let depth = 0
+  let quote = null
+  for (let i = 0; i < m[2].length; i++) {
+    const ch = m[2][i]
+    if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = null; continue }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '(') depth++
+    else if (ch === ')' && --depth < 0) return null
+  }
+  return depth === 0 ? { name: m[1], args: m[2] } : null
+}
+
+function expandMacros(source, warn) {
+  if (!/\{%[-+]?\s*macro\b/.test(source)) return source
+  const macros = {}
+  const parts = source.split(RAW_RE) // odd indexes: {% raw %} blocks, left alone
+  for (let i = 0; i < parts.length; i += 2) {
+    parts[i] = parts[i].replace(MACRO_RE, (match, name, params, body) => {
+      const list = splitTop(params).map(p => p.trim()).filter(Boolean)
+      const sig = []
+      for (const p of list) {
+        const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*(?:=\s*([\s\S]+))?$/.exec(p)
+        if (!m) { warn(`no Django equivalent for macro parameters like "${p}" (macro ${name})`); return match }
+        sig.push({ name: m[1], def: m[2]?.trim() })
+      }
+      if (/\bcaller\s*\(|\bvarargs\b|\bkwargs\b/.test(body)) { warn(`no Django equivalent for caller() / varargs / kwargs (macro ${name})`); return match }
+      macros[name] = { sig, body }
+      return ''
+    })
+  }
+  if (!Object.keys(macros).length) return parts.join('')
+  const expand = (text, depth) => text.replace(/\{\{([\s\S]*?)\}\}/g, (match, inner) => {
+    const call = balancedCall(trim(inner))
+    const macro = call && macros[call.name]
+    if (!macro) return match
+    if (depth >= MACRO_DEPTH) { warn(`no Django equivalent for macros nested more than ${MACRO_DEPTH} levels (${call.name})`); return match }
+    const values = {}
+    let pos = 0
+    for (const a of splitTop(call.args).map(x => x.trim()).filter(Boolean)) {
+      const kw = /^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*([\s\S]+)$/.exec(a)
+      if (kw) {
+        if (!macro.sig.some(p => p.name === kw[1])) { warn(`macro ${call.name} has no parameter "${kw[1]}": ${match}`); return match }
+        values[kw[1]] = kw[2]
+      } else {
+        if (pos >= macro.sig.length) { warn(`too many arguments for macro ${call.name}: ${match}`); return match }
+        values[macro.sig[pos++].name] = a
+      }
+    }
+    // missing arguments: their default, or empty (Jinja2's undefined prints nothing)
+    const pairs = macro.sig.map(p => `${p.name} = ${values[p.name] ?? p.def ?? '""'}`)
+    const body = expand(macro.body, depth + 1)
+    return pairs.length ? `{% with ${pairs.join(', ')} %}${body}{% endwith %}` : body
+  })
+  for (let i = 0; i < parts.length; i += 2) parts[i] = expand(parts[i], 0)
+  return parts.join('')
 }
 
 /** Removes Jinja2 whitespace control (`{%-`, `-%}`, `+`): Django has none */

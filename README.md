@@ -243,7 +243,12 @@ The translation (`src/shared/django.js`, exported as `jinjaToDjango`) covers wha
   to keep or rename them without a warning; they also replace a Jinja2 built-in of the same name (a Django
   `trim` of your own, for example).
 
-What Django still cannot express (arithmetic, `~`, inline `if`, block `{% set %}…{% endset %}`, macros,
+- **Macros**: definitions are removed and each call `{{ badge(user.name, color='red') }}` is replaced by the
+  macro's body inside `{% with text=user.name color="red" %}` (defaults filled in, missing arguments empty;
+  macros calling macros too). `caller()`, `*varargs` / `**kwargs` and imported macros stay unsupported.
+- `loop.length` → `<the loop's iterable>|length`; `{{ loop.cycle('odd', 'even') }}` → `{% cycle "odd" "even" %}`.
+
+What Django still cannot express (arithmetic, `~`, inline `if`, block `{% set %}…{% endset %}`, `caller()`,
 comparisons of conditions, filters with no equivalent such as `replace`) is kept as written and reported as a
 `Django:` warning; filters that are not Jinja2 built-ins and are not listed are kept by name, with a warning.
 
