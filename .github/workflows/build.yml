@@ -60,6 +60,18 @@ jobs:
           pipx install weasyprint
           docker pull -q verapdf/cli:latest
 
+      # a11y-pdf (PDF engine and PDF/UA-1 validator): the release binary the Docker image ships
+      - name: Install a11y-pdf
+        run: |
+          version="$(sed -n 's/^ARG A11Y_PDF_VERSION=//p' Dockerfile)"
+          sha="$(sed -n 's/^ARG A11Y_PDF_SHA256_AMD64=//p' Dockerfile)"
+          name="a11y-pdf-${version}-x86_64-unknown-linux-musl"
+          curl -fsSL -o /tmp/a11y-pdf.tar.gz "https://github.com/jgermade/a11y-pdf/releases/download/v${version}/${name}.tar.gz"
+          echo "${sha}  /tmp/a11y-pdf.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/a11y-pdf.tar.gz -C /tmp
+          sudo install -m 0755 "/tmp/${name}/a11y-pdf" /usr/local/bin/a11y-pdf
+          a11y-pdf --version
+
       - name: Test
         run: npm test
         env:
@@ -169,6 +181,8 @@ jobs:
           curl -fs http://127.0.0.1:3000/healthz || { docker logs tpl; exit 1; }
           docker exec tpl node bin/templaitor.js version
           docker exec tpl sh -c 'cd /tmp && cp -r /app/examples/demo d && node /app/bin/templaitor.js pdf documents/invoice --cwd d -o /tmp/i.pdf'
+          # a11y-pdf renders and validates (PDF/UA-1) without Java or Docker; a non-compliant PDF exits 1
+          docker exec tpl sh -c 'cd /tmp && node /app/bin/templaitor.js pdf documents/invoice --cwd d --engine a11y-pdf --validate --validator a11y-pdf -o /tmp/a.pdf'
           docker rm -f tpl
           # project mode: the repository's templates, read-only, with an API key from the environment
           docker run -d --name tplp -p 3001:3000 -e TEMPLAITOR_SECRET=ci-only-secret-0123456789abcdef0123456789 \
