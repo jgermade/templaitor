@@ -187,6 +187,9 @@ output:
   text: true             # writes .txt
   subject: true          # writes .subject.txt
   syntax: jinja2         # jinja2 (default) or django: syntax of the compiled output (see below)
+  django:                # (django) the backend's own filters, so they are kept without a warning
+    filters: [money]     #   or a map, Jinja2 name → Django name: { money: currency }
+    load: [shop_tags]    #   libraries that define them: {% load shop_tags %} where they are used
 pdf:
   engine: auto           # weasyprint · prince · chromium · auto
 smtp:                    # optional: editor "Send" button (e.g. Mailpit)
@@ -228,10 +231,21 @@ The translation (`src/shared/django.js`, exported as `jinjaToDjango`) covers wha
 `floatformat:2`, `truncate(n)` → `truncatechars:n`, `join`, `capitalize` → `capfirst`, `upper`, `length`…),
 `true`/`none` → `True`/`None`, `is defined` / `is none` / `is divisibleby`, `{% for %}` with `{% else %}` →
 `{% empty %}`, `| reverse` → `reversed`, `loop.index` → `forloop.counter`, `{% raw %}` → `{% verbatim %}`,
-`{% with %}`, `{% autoescape %}`, multi-line comments and whitespace control. What Django cannot express
-(arithmetic, `~`, inline `if`, `{% set %}`, macros, parentheses in conditions, filters with no equivalent such as
-`trim` or `replace`) is kept as written and reported as a `Django:` warning; filters that are not Jinja2
-built-ins are kept by name (register them as Django filters too).
+`{% with %}`, `{% autoescape %}`, multi-line comments and whitespace control. Also:
+
+- **Parentheses** in conditions (Django has none) are rewritten away with the same meaning:
+  `(a or b) and c` → `a and c or b and c`, `not (a or b)` → `not a and not b`, `not (a == b)` → `not a == b`
+  (up to 12 terms once rewritten).
+- **`{% set x = value %}`** → `{% with x=value %}` … `{% endwith %}`, closed where its block or branch ends (end
+  of the output at top level, `{% endfor %}`/`{% empty %}` in a loop). A `set` inside an `{% if %}` is only
+  visible until the end of that branch in Django: a warning says so.
+- **Your backend's filters**: list them in `output.django.filters` (and their libraries in `output.django.load`)
+  to keep or rename them without a warning; they also replace a Jinja2 built-in of the same name (a Django
+  `trim` of your own, for example).
+
+What Django still cannot express (arithmetic, `~`, inline `if`, block `{% set %}…{% endset %}`, macros,
+comparisons of conditions, filters with no equivalent such as `replace`) is kept as written and reported as a
+`Django:` warning; filters that are not Jinja2 built-ins and are not listed are kept by name, with a warning.
 
 ## Reusable components
 

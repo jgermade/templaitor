@@ -72,7 +72,12 @@ export interface Engine<T extends object = BundledTemplateData> {
 export type OutputSyntax = 'jinja2' | 'django'
 
 /** Translates the Jinja2 tokens of a compiled output to the Django template language (what it cannot express is kept and reported) */
-export function jinjaToDjango(source: string): { text: string; warnings: string[] }
+export function jinjaToDjango(source: string, options?: {
+  /** The backend's own Django filters: names, or Jinja2 name → Django name */
+  filters?: string[] | Record<string, string>
+  /** Tag libraries to {% load %} when the output uses one of those filters */
+  load?: string[] | string
+}): { text: string; warnings: string[] }
 
 /** Folder of the templaitor project shipped with this package */
 export const BUNDLED_PROJECT: string

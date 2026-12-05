@@ -74,7 +74,7 @@ export function createEngine({ cwd = BUNDLED_PROJECT, overrides = {}, fetch: fet
       const tpl = readTemplate(project, id)
       const i18n = YAML.parse(tpl.yml || '') || {}
       const langKey = resolveLang(project, langsOf(project, i18n), lang)
-      const r = toSyntax(await compileSource(project, { mjml: tpl.mjml, i18n, langKey, links: readLinks(project) }), syntax)
+      const r = toSyntax(await compileSource(project, { mjml: tpl.mjml, i18n, langKey, links: readLinks(project) }), syntax, project.output.django)
       return { syntax: r.syntax, format: r.format, locale: r.locale, subject: r.subject, html: r.html, text: r.text, attachments: r.attachments, warnings: r.warnings }
     },
 

@@ -152,13 +152,13 @@ export async function compileSource(project, { mjml, i18n = {}, links = {}, lang
 /**
  * The compiled output (of compileSource) in an output syntax: 'jinja2' (as compiled) or 'django'
  * (the Jinja2 tokens translated to the Django template language; what Django cannot express is kept
- * and reported in `warnings`).
+ * and reported in `warnings`). `django`: Django options (`output.django`: the backend's filters and libraries).
  */
-export function toSyntax(r, syntax = 'jinja2') {
+export function toSyntax(r, syntax = 'jinja2', django = {}) {
   if (normalizeSyntax(syntax) !== 'django') return { ...r, syntax: 'jinja2' }
   const warnings = [...r.warnings]
   const conv = (s) => {
-    const out = jinjaToDjango(s)
+    const out = jinjaToDjango(s, django)
     for (const w of out.warnings) if (!warnings.includes(`Django: ${w}`)) warnings.push(`Django: ${w}`)
     return out.text
   }
@@ -196,7 +196,7 @@ export async function compileTemplate(project, id, { log = console.log, samplePd
   }
   for (const langKey of langsOf(project, i18n)) {
     const compiled = await compileSource(project, { mjml: tpl.mjml, i18n, links, langKey })
-    const r = toSyntax(compiled, syntax)
+    const r = toSyntax(compiled, syntax, project.output.django)
     const base = path.join(outDir, `${p.name}.${r.locale}`)
     fs.writeFileSync(`${base}.html`, r.html)
     files.push(`${base}.html`)
@@ -276,7 +276,7 @@ export async function previewDraft(project, { mjml, yml = '', data = '{}', langK
   const r = await compileSource(project, { mjml, i18n, links: readLinks(project), langKey: lang, design: mode === 'design', kind })
   warnings.push(...r.warnings)
 
-  if (mode === 'raw') return toSyntax({ ...r, warnings }, syntax)
+  if (mode === 'raw') return toSyntax({ ...r, warnings }, syntax, project.output.django)
   // the demo data is an example of the contract: it has to fulfil it
   if (r.hasContract) for (const e of formatErrors(validateData(r.contract, demo))) warnings.push(`Demo data: ${e}`)
   // …and so does what an attached document would get from it in a real send (its contract)

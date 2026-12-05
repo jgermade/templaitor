@@ -9,13 +9,16 @@
 //   filters: {{ x | default('—') }} → {{ x|default:"—" }}, upper/lower/title/capitalize/length/join/
 //            truncate/round/escape/safe/striptags/urlencode/wordcount/first/last/… (see FILTERS)
 //   {% if a and not b %} · {% elif %} · {% else %} · comparisons, in / not in, true/false/none
+//   parentheses, rewritten away: (a or b) and c → a and c or b and c · not (a or b) → not a and not b
 //   x is defined → x · x is not defined → not x · x is none → x is None · x is divisibleby(3) → x|divisibleby:3
 //   {% for a, b in d.items() %} … {% else %} → {% empty %} · items|reverse → {% for … reversed %}
 //   loop.index → forloop.counter (index0, revindex, revindex0, first, last)
 //   {% raw %} → {% verbatim %} · {% with a = 1 %} → {% with a=1 %} · {% autoescape false %} → off
+//   {% set x = value %} → {% with x=value %} … {% endwith %} where the enclosing block (or branch) ends
+//   the backend's own filters (options.filters), with {% load %} of their libraries (options.load)
 //   {# multi-line #} → {% comment %} … {% endcomment %} · whitespace control ({%- -%}) is dropped
 //
-// What Django cannot express (arithmetic, ~, inline if, {% set %}, macros, filters without an equivalent…)
+// What Django cannot express (arithmetic, ~, inline if, block {% set %}, macros, filters without an equivalent…)
 // is kept as written and reported as a warning: Django would refuse to load it.
 //
 // Browser-safe (no Node imports).
@@ -255,24 +258,81 @@ const NO_EQUIVALENT = new Set(['abs', 'attr', 'batch', 'dictsort', 'float', 'for
   'sum', 'tojson', 'trim', 'unique', 'xmlattr'])
 
 function filter(e, ctx) {
+  // the backend's own Django filters (output.django.filters): kept / renamed without a warning, and they
+  // take precedence over the translations below (e.g. a Django `trim` filter of your own)
+  const custom = ctx.filters[e.name]
+  if (custom) {
+    ctx.used.add(custom)
+    return one(custom)(e.args, ctx, e.name)
+  }
   const fn = FILTERS[e.name]
   if (fn) return fn(e.args, ctx, e.name)
   if (NO_EQUIVALENT.has(e.name)) fail(`the ${e.name} filter`)
   // unknown: a custom filter of the backend; kept by name (Django takes at most one argument)
-  ctx.warn(`the "${e.name}" filter is not a Jinja2 built-in: it must be registered as a Django filter too`)
+  ctx.warn(`the "${e.name}" filter is not a Jinja2 built-in: register it as a Django filter (and list it in output.django.filters)`)
   return one(e.name)(e.args, ctx, e.name)
 }
 
-/** A Django {% if %} condition (no parentheses: precedence is the same as Jinja2's) */
+/**
+ * A Django {% if %} condition. Django has no parentheses but the same precedence as Jinja2
+ * (or < and < not < comparisons), so the condition is first rewritten so that it needs none (normalize).
+ */
 function condition(e, ctx) {
+  const n = normalize(e)
+  const out = print(n, ctx)
+  if (size(n) > MAX_TERMS) fail(`parentheses in conditions (more than ${MAX_TERMS} terms once rewritten)`)
+  return out
+}
+
+function print(e, ctx) {
   switch (e.k) {
-    case 'bin': return `${condition(e.l, ctx)} ${e.op} ${condition(e.r, ctx)}`
-    case 'not': return `not ${condition(e.e, ctx)}`
-    case 'group':
-      if (['bin', 'not', 'test'].includes(e.e.k)) fail('parentheses in conditions')
-      return condition(e.e, ctx)
+    case 'bin': return `${print(e.l, ctx)} ${e.op} ${print(e.r, ctx)}`
+    case 'not': return `not ${print(e.e, ctx)}`
     case 'test': return test(e, ctx)
     default: return operand(e, ctx)
+  }
+}
+
+const MAX_TERMS = 12
+const isBool = (e, op) => e.k === 'bin' && e.op === op
+const and = (l, r) => ({ k: 'bin', op: 'and', l, r })
+const or = (l, r) => ({ k: 'bin', op: 'or', l, r })
+const size = (e) => (isBool(e, 'and') || isBool(e, 'or') ? size(e.l) + size(e.r) : 1)
+
+/**
+ * Rewrites a condition without parentheses, keeping its meaning:
+ *   (a)             → a
+ *   (a or b) and c  → a and c or b and c      (distribution)
+ *   not (a or b)    → not a and not b         (De Morgan)
+ *   not (a and b)   → not a or not b
+ *   not (a == b)    → not a == b              (not binds looser than comparisons in Django too)
+ * Comparisons of conditions ((a or b) == c) cannot be rewritten: operand() fails on them.
+ */
+function normalize(e) {
+  switch (e.k) {
+    case 'group': return normalize(e.e)
+    case 'bin': {
+      const l = normalize(e.l)
+      const r = normalize(e.r)
+      if (e.op === 'or') return or(l, r)
+      if (e.op === 'and') {
+        if (isBool(l, 'or')) return or(normalize(and(l.l, r)), normalize(and(l.r, r)))
+        if (isBool(r, 'or')) return or(normalize(and(l, r.l)), normalize(and(l, r.r)))
+        // left-leaning chain: a and (b and c) prints the same, and is the same
+        return and(l, r)
+      }
+      return e // comparison: its operands are printed (and checked) by operand()
+    }
+    case 'not': {
+      // the negation is pushed down first (De Morgan on the written form), then distributed: smaller output
+      let x = e.e
+      while (x.k === 'group') x = x.e
+      if (isBool(x, 'or')) return normalize(and({ k: 'not', e: x.l }, { k: 'not', e: x.r }))
+      if (isBool(x, 'and')) return normalize(or({ k: 'not', e: x.l }, { k: 'not', e: x.r }))
+      if (x.k === 'not') return normalize(x.e) // not not a → a (both are about a's truthiness in a condition)
+      return { k: 'not', e: normalize(x) }
+    }
+    default: return e
   }
 }
 
@@ -304,22 +364,41 @@ function test(e, ctx) {
 
 // ── Tags ─────────────────────────────────────────────────────────
 
-const BLOCKS = { if: 'endif', for: 'endfor', with: 'endwith', autoescape: 'endautoescape', filter: 'endfilter', block: 'endblock' }
+// Open blocks: { name, withs } — `withs` counts the {% with %} opened for {% set %} in the current branch,
+// closed before the branch ends ({% else %}, {% elif %}, {% empty %}, the end tag, or the end of the output).
+const endWiths = (entry) => {
+  const out = '{% endwith %}'.repeat(entry.withs)
+  entry.withs = 0
+  return out
+}
 
 function tag(body, ctx) {
   const m = /^\s*([A-Za-z_]+)\b\s*([\s\S]*?)\s*$/.exec(body)
   if (!m) fail('empty tag')
   const [, name, rest] = m
   const stack = ctx.stack
-  const top = () => stack[stack.length - 1]
+  const top = () => stack[stack.length - 1] ?? ctx.root
+  const push = (n) => stack.push({ name: n, withs: 0 })
   const close = (end) => {
-    if (top() === end.slice(3)) stack.pop()
-    return `{% ${end} %}`
+    const t = top()
+    if (t.name !== end.slice(3)) return `{% ${end} %}`
+    stack.pop()
+    return `${endWiths(t)}{% ${end} %}`
   }
   switch (name) {
-    case 'if': stack.push('if'); return `{% if ${condition(parseExpr(rest), ctx)} %}`
-    case 'elif': return `{% elif ${condition(parseExpr(rest), ctx)} %}`
-    case 'else': return top() === 'for' ? '{% empty %}' : '{% else %}'
+    case 'if': { const c = condition(parseExpr(rest), ctx); push('if'); return `{% if ${c} %}` }
+    case 'elif': { const c = condition(parseExpr(rest), ctx); return `${endWiths(top())}{% elif ${c} %}` }
+    case 'else': return `${endWiths(top())}${top().name === 'for' ? '{% empty %}' : '{% else %}'}`
+    case 'set': {
+      // {% set x = value %} → {% with x=value %}, closed where the enclosing block (or branch) ends
+      const s = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]+)$/.exec(rest)
+      if (!s) fail(/^[A-Za-z_][A-Za-z0-9_]*$/.test(rest) ? 'block assignments ({% set x %}…{% endset %})' : 'the {% set %} tag with several names')
+      const value = operand(parseExpr(s[2]), ctx)
+      const t = top()
+      if (t.name === 'if') ctx.warn(`{% set ${s[1]} %} inside an {% if %}: in Django ${s[1]} is only visible until the end of that branch`)
+      t.withs++
+      return `{% with ${s[1]}=${value} %}`
+    }
     case 'for': {
       const f = /^([\s\S]+?)\s+in\s+([\s\S]+)$/.exec(rest)
       if (!f) fail('for without "in"')
@@ -332,7 +411,7 @@ function tag(body, ctx) {
       if (!p.done()) fail(`unexpected "${p.peek().v}"`)
       let reversed = ''
       if (iter.k === 'filter' && iter.name === 'reverse' && !iter.args.length) { iter = iter.e; reversed = ' reversed' }
-      stack.push('for')
+      push('for')
       return `{% for ${targets.join(', ')} in ${operand(iter, ctx)}${reversed} %}`
     }
     case 'with': {
@@ -341,22 +420,22 @@ function tag(body, ctx) {
         if (!w) fail('with (expected name = value)')
         return `${w[1]}=${operand(parseExpr(w[2]), ctx)}`
       })
-      stack.push('with')
+      push('with')
       return `{% with ${pairs.join(' ')} %}`
     }
     case 'autoescape': {
       const v = /^(true|True)$/.test(rest) ? 'on' : /^(false|False)$/.test(rest) ? 'off' : fail('autoescape with an expression')
-      stack.push('autoescape')
+      push('autoescape')
       return `{% autoescape ${v} %}`
     }
     case 'filter': {
       const p = new Parser(lex(`tplx | ${rest}`))
       const e = p.filtered()
       if (!p.done()) fail('filter block')
-      stack.push('filter')
+      push('filter')
       return `{% filter ${operand(e, ctx).replace(/^tplx\|/, '')} %}`
     }
-    case 'block': stack.push('block'); return `{% block ${rest} %}`
+    case 'block': push('block'); return `{% block ${rest} %}`
     case 'extends': case 'include': {
       const p = new Parser(lex(rest))
       const target = p.primary()
@@ -364,7 +443,7 @@ function tag(body, ctx) {
       return `{% ${name} ${argument(target, ctx)} %}`
     }
     case 'endif': case 'endfor': case 'endwith': case 'endautoescape': case 'endfilter': return close(name)
-    case 'endblock': close('endblock'); return `{% endblock${rest ? ` ${rest}` : ''} %}`
+    case 'endblock': return close('endblock').replace(/\{% endblock %\}$/, `{% endblock${rest ? ` ${rest}` : ''} %}`)
   }
   fail(`the {% ${name} %} tag`)
 }
@@ -373,12 +452,15 @@ function tag(body, ctx) {
 
 /**
  * Translates the Jinja2 tokens of a compiled output to the Django template language.
+ *   options.filters: the backend's own Django filters — ['money'] or { money: 'currency' } (Jinja2 → Django name)
+ *   options.load:    tag libraries to {% load %} when the output uses one of those filters
  * → { text, warnings } (warnings: what Django cannot express; those tokens are kept as written)
  */
-export function jinjaToDjango(source) {
+export function jinjaToDjango(source, options = {}) {
+  const { filters, load } = normalizeDjangoOptions(options)
   const warnings = []
   const warn = (m) => { if (!warnings.includes(m)) warnings.push(m) }
-  const ctx = { stack: [], warn }
+  const ctx = { stack: [], root: { name: null, withs: 0 }, warn, filters, used: new Set() }
   let raw = false
   const text = String(source ?? '').replace(TOKEN_RE, (match, v, t, c) => {
     // {% raw %} … {% endraw %}: kept verbatim
@@ -396,7 +478,32 @@ export function jinjaToDjango(source) {
       return match
     }
   })
-  return { text, warnings }
+  // {% with %} opened by top-level {% set %}, and blocks left open (an end tag kept as Jinja2), closed at the end
+  let end = ''
+  for (const entry of [...ctx.stack].reverse()) end = `${end}${endWiths(entry)}`
+  end += endWiths(ctx.root)
+  const loads = ctx.used.size && load.length ? `{% load ${load.join(' ')} %}` : ''
+  return { text: `${loads}${text}${end}`, warnings }
+}
+
+/**
+ * Django options of a project (`output.django` in templaitor.config.yml):
+ *   filters: [money, date_es] or { money: currency } — the backend's own Django filters
+ *   load:    [mytags] — tag libraries that define them (or a string)
+ */
+export function normalizeDjangoOptions(value = {}) {
+  const v = value ?? {}
+  const filters = {}
+  const list = v.filters ?? []
+  if (Array.isArray(list)) for (const f of list) filters[String(f)] = String(f)
+  else if (typeof list === 'object') for (const [k, d] of Object.entries(list)) filters[k] = String(d ?? k)
+  else throw new Error('output.django.filters must be a list of filter names or a map (Jinja2 name: Django name)')
+  for (const [k, d] of Object.entries(filters)) {
+    if (!NAME_RE.test(k) || !NAME_RE.test(d)) throw new Error(`output.django.filters: invalid filter name "${k}: ${d}"`)
+  }
+  const load = (Array.isArray(v.load) ? v.load : v.load ? String(v.load).split(/[\s,]+/) : []).map(String).filter(Boolean)
+  for (const l of load) if (!/^[A-Za-z_][\w.]*$/.test(l)) throw new Error(`output.django.load: invalid library name "${l}"`)
+  return { filters, load }
 }
 
 /** Removes Jinja2 whitespace control (`{%-`, `-%}`, `+`): Django has none */

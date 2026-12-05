@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { jinjaToDjango, normalizeSyntax } from '../src/shared/django.js'
+import { jinjaToDjango, normalizeSyntax, normalizeDjangoOptions } from '../src/shared/django.js'
 import { loadProject } from '../src/engine/project.js'
 import { compileProject, previewDraft } from '../src/engine/pipeline.js'
 import { createEngine } from '../src/index.js'
@@ -37,8 +37,8 @@ test('django: variables, filters, conditions and loops are translated', () => {
 })
 
 test('django: what Django cannot express is kept and reported', () => {
-  for (const src of ['{{ a ~ b }}', '{{ a + 1 }}', "{{ 'a' if b else 'c' }}", '{% set x = 1 %}', '{{ x | trim }}',
-    '{% if (a or b) and c %}{% endif %}', '{{ loop.length }}', '{{ f(x) }}', '{{ d[key] }}']) {
+  for (const src of ['{{ a ~ b }}', '{{ a + 1 }}', "{{ 'a' if b else 'c' }}", '{% set x %}', '{{ x | trim }}',
+    '{% if (a or b) == c %}{% endif %}', '{{ loop.length }}', '{{ f(x) }}', '{{ d[key] }}']) {
     const r = jinjaToDjango(src)
     assert.equal(r.text, src)
     assert.equal(r.warnings.length, 1, src)
@@ -47,10 +47,45 @@ test('django: what Django cannot express is kept and reported', () => {
   // a filter that is not a Jinja2 built-in (the backend's own) is kept by name, with a warning
   const custom = jinjaToDjango("{{ total | money('EUR') }}")
   assert.equal(custom.text, '{{ total|money:"EUR" }}')
-  assert.match(custom.warnings[0], /registered as a Django filter/)
+  assert.match(custom.warnings[0], /register it as a Django filter/)
   assert.equal(normalizeSyntax(undefined), 'jinja2')
   assert.equal(normalizeSyntax('Django'), 'django')
   assert.throws(() => normalizeSyntax('twig'), /Unknown output syntax/)
+})
+
+test('django: parentheses in conditions are rewritten away', () => {
+  assert.equal(dj('{% if (a) %}{% endif %}'), '{% if a %}{% endif %}')
+  assert.equal(dj('{% if (a or b) and c %}{% endif %}'), '{% if a and c or b and c %}{% endif %}')
+  assert.equal(dj('{% if a and (b or c) %}{% endif %}'), '{% if a and b or a and c %}{% endif %}')
+  assert.equal(dj('{% if not (a or b) %}{% endif %}'), '{% if not a and not b %}{% endif %}')
+  assert.equal(dj('{% if not (a and (b or c)) %}{% endif %}'), '{% if not a or not b and not c %}{% endif %}')
+  assert.equal(dj('{% if not (a == b) %}{% endif %}'), '{% if not a == b %}{% endif %}')
+  assert.equal(dj('{% if not not (a or b) %}{% endif %}'), '{% if a or b %}{% endif %}')
+  // too many combinations once distributed: kept, with a warning
+  const big = jinjaToDjango('{% if (a or b) and (c or d) and (e or f) and (g or h) %}{% endif %}')
+  assert.match(big.warnings[0], /more than 12 terms/)
+})
+
+test('django: {% set %} becomes {% with %}, closed where its block or branch ends', () => {
+  assert.equal(dj('{% set x = user.name | upper %}<p>{{ x }}</p>'), '{% with x=user.name|upper %}<p>{{ x }}</p>{% endwith %}')
+  assert.equal(dj('{% set a = 1 %}{% set b = 2 %}{{ a }}{{ b }}'), '{% with a=1 %}{% with b=2 %}{{ a }}{{ b }}{% endwith %}{% endwith %}')
+  assert.equal(dj('{% for i in l %}{% set y = i.n %}{{ y }}{% else %}-{% endfor %}{{ z }}'),
+    '{% for i in l %}{% with y=i.n %}{{ y }}{% endwith %}{% empty %}-{% endfor %}{{ z }}')
+  const branch = jinjaToDjango('{% if a %}{% set z = 1 %}{{ z }}{% elif b %}{% set z = 2 %}{% else %}{% endif %}')
+  assert.equal(branch.text, '{% if a %}{% with z=1 %}{{ z }}{% endwith %}{% elif b %}{% with z=2 %}{% endwith %}{% else %}{% endif %}')
+  assert.match(branch.warnings[0], /only visible until the end of that branch/)
+  assert.match(jinjaToDjango('{% set q %}x{% endset %}').warnings[0], /block assignments/)
+})
+
+test("django: the backend's own filters (output.django) are kept or renamed, with {% load %}", () => {
+  const opts = { filters: { money: 'currency', trim: 'trim' }, load: 'shop_tags' }
+  const r = jinjaToDjango("<p>{{ total | money('EUR') }} {{ s | trim }}</p>", opts)
+  assert.equal(r.text, '{% load shop_tags %}<p>{{ total|currency:"EUR" }} {{ s|trim }}</p>')
+  assert.deepEqual(r.warnings, [])
+  // no {% load %} when none of them is used
+  assert.equal(jinjaToDjango('{{ x }}', opts).text, '{{ x }}')
+  assert.deepEqual(normalizeDjangoOptions({ filters: ['money'], load: ['a', 'b'] }), { filters: { money: 'money' }, load: ['a', 'b'] })
+  assert.throws(() => normalizeDjangoOptions({ filters: ['bad name'] }), /invalid filter name/)
 })
 
 test('django: compile, raw preview and the library export the chosen syntax', async () => {
@@ -64,8 +99,12 @@ test('django: compile, raw preview and the library export the chosen syntax', as
   assert.match(html, /\{% for item in items %\}/)
   assert.match(html, /\{\{ first_name \}\}/)
   // output.syntax in the config is the default
-  const djProject = loadProject(DEMO, { outDir, output: { syntax: 'django' } })
+  const djProject = loadProject(DEMO, { outDir, output: { syntax: 'django', django: { filters: ['money'], load: 'shop' } } })
   assert.equal(djProject.output.syntax, 'django')
+  const withFilter = await previewDraft(djProject, { mjml: '<mjml><mj-body><mj-text>{{ t | money }}</mj-text></mj-body></mjml>', mode: 'raw', syntax: 'django' })
+  assert.match(withFilter.html, /^\{% load shop %\}<!doctype html>/)
+  assert.match(withFilter.html, /\{\{ t\|money \}\}/)
+  assert.ok(!withFilter.warnings.some(w => w.startsWith('Django:')))
 
   const mjml = '<mjml><mj-body><mj-section><mj-column><mj-text>{{ name | default("you") }} {{ a ~ b }}</mj-text></mj-column></mj-section></mj-body></mjml>'
   const raw = await previewDraft(project, { mjml, mode: 'raw', syntax: 'django' })

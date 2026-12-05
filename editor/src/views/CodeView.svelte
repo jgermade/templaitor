@@ -95,7 +95,7 @@
           <div class="note warn" role="status">
             <Icon name="alert" size={14} />
             <div>
-              <strong>Kept as Jinja2 (no Django equivalent):</strong>
+              <strong>Django translation notes</strong>
               <ul>{#each syntaxWarnings as w}<li>{w}</li>{/each}</ul>
             </div>
           </div>

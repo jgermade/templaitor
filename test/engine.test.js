@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -12,7 +12,7 @@ import { loadProject, readTemplate, createTemplate, listTemplates, listComponent
 import { compileProject, previewDraft, compileSource, renderDraftAttachments } from '../src/engine/pipeline.js'
 import { normalizeAttachments } from '../src/shared/attachments.js'
 import { renderAttachment, attachmentData } from '../src/engine/attachments.js'
-import { listEngines } from '../src/engine/pdf.js'
+import { listEngines, closePdfBrowser } from '../src/engine/pdf.js'
 import { findImportCalls, parseImportCall, formatImportCall, applyParams } from '../src/shared/imports.js'
 import { accessibilityReport, contrast, parseColor } from '../src/engine/a11y.js'
 import { pdfOptions, contentWidthPx, marginBoxContent } from '../src/engine/pdf.js'
@@ -20,6 +20,9 @@ import { setHeadingLevel, headingLevel, rewrap } from '../src/shared/semantics.j
 import YAML from 'yaml'
 
 const DEMO = path.resolve(import.meta.dirname, '../examples/demo')
+
+// PDF tests (and the library ones) open a shared Chromium: closed once at the end, or the run never exits
+after(() => closePdfBrowser())
 
 test('parser: round-trip keeps commands, Jinja2 and content', () => {
   const src = `<mj-section padding="0">

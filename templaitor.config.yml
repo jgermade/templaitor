@@ -18,6 +18,9 @@ output:
   text: true                  # writes <name>.<locale>.txt
   subject: true               # writes <name>.<locale>.subject.txt
   syntax: jinja2              # compiled output syntax: jinja2 or django (`compile --syntax` overrides it)
+  # django:                   # (django) the backend's own filters: kept/renamed without a warning
+  #   filters: [money]        # or { money: currency } (Jinja2 name → Django name)
+  #   load: [shop_tags]       # {% load %} added where they are used
 
 # PDF: rendering engine (weasyprint · prince · chromium · auto). weasyprint and prince produce PDF/UA-1.
 pdf:
