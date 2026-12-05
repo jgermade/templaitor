@@ -7,8 +7,11 @@ import { spawnSync } from 'node:child_process'
 import { summarizeA11yPdf, resetA11yPdfCache, a11yPdfRunner } from '../src/engine/a11y-pdf.js'
 import { resetVerapdfCache } from '../src/engine/verapdf.js'
 import { listValidators, resolveValidator, normalizeValidator, validatePdf } from '../src/engine/validate.js'
-import { closePdfBrowser, listEngines } from '../src/engine/pdf.js'
+import { closePdfBrowser, listEngines, setFontFetch } from '../src/engine/pdf.js'
 import { loadProject, readTemplate } from '../src/engine/project.js'
+
+// web fonts are not downloaded in tests (test/web-fonts.test.js covers the download)
+setFontFetch(async () => { throw new Error('no network in tests') })
 
 const DEMO = path.resolve(import.meta.dirname, '../examples/demo')
 after(() => closePdfBrowser())

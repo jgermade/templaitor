@@ -12,12 +12,15 @@ import { loadProject, readTemplate, createTemplate, listTemplates, listComponent
 import { compileProject, previewDraft, compileSource, renderDraftAttachments } from '../src/engine/pipeline.js'
 import { normalizeAttachments } from '../src/shared/attachments.js'
 import { renderAttachment, attachmentData } from '../src/engine/attachments.js'
-import { listEngines, closePdfBrowser } from '../src/engine/pdf.js'
+import { listEngines, closePdfBrowser, setFontFetch } from '../src/engine/pdf.js'
 import { findImportCalls, parseImportCall, formatImportCall, applyParams } from '../src/shared/imports.js'
 import { accessibilityReport, contrast, parseColor } from '../src/engine/a11y.js'
 import { pdfOptions, contentWidthPx, marginBoxContent } from '../src/engine/pdf.js'
 import { setHeadingLevel, headingLevel, rewrap } from '../src/shared/semantics.js'
 import YAML from 'yaml'
+
+// web fonts are not downloaded in tests (test/web-fonts.test.js covers the download)
+setFontFetch(async () => { throw new Error('no network in tests') })
 
 const DEMO = path.resolve(import.meta.dirname, '../examples/demo')
 

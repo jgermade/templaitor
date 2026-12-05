@@ -24,6 +24,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { embedWebFonts, DEFAULT_FONT_HOSTS } from './web-fonts.js'
 
 const require = createRequire(import.meta.url)
 
@@ -242,18 +243,33 @@ export function chromiumPdfOptions(opts) {
 export async function renderPdf(html, opts, { staticDir, engine } = {}) {
   const id = resolveEngine(engine ?? opts.engine)
   if (sandbox && id === 'prince') throw httpErr(501, 'Prince cannot be restricted to the static directory: use WeasyPrint, a11y-pdf or Chromium in the hosted service')
-  if (id === 'a11y-pdf') return { ...(await renderA11yPdf(html, { staticDir })), engine: id }
+  // a11y-pdf never reads the network, and the sandbox lets no engine read it: web fonts are embedded first.
+  // In the sandbox the hosts come from the service configuration, never from a project's.
+  let notes = []
+  if (id === 'a11y-pdf' || sandbox) {
+    const hosts = sandbox ? sandboxFontHosts : (opts.fontHosts ?? DEFAULT_FONT_HOSTS)
+    ;({ html, notes } = await embedWebFonts(html, { hosts, fetch: fontFetch }))
+  }
+  if (id === 'a11y-pdf') {
+    const out = await renderA11yPdf(html, { staticDir })
+    return { ...out, notes: [...notes, ...out.notes], engine: id }
+  }
   const pdf = id === 'chromium'
     ? await renderChromium(html, opts, { staticDir })
     : sandbox ? await renderWeasyprintSandboxed(html, { staticDir }) : await renderCli(id, html, { staticDir })
-  return { pdf, engine: id, notes: [] }
+  return { pdf, engine: id, notes }
 }
+
+// fetch for web fonts (tests replace it)
+let fontFetch = globalThis.fetch
+export function setFontFetch(fn) { fontFetch = fn || globalThis.fetch }
 
 // ── Sandbox (hosted service) ──────────────────────────────────
 // Templates written by users must not read server files (file:///etc/…) or reach the network
 // (internal hosts, cloud metadata). In sandbox mode only `data:` URLs and files of `staticDir` load.
 let sandbox = false
-export function setPdfSandbox(on) { sandbox = !!on }
+let sandboxFontHosts = DEFAULT_FONT_HOSTS
+export function setPdfSandbox(on, { fontHosts = DEFAULT_FONT_HOSTS } = {}) { sandbox = !!on; sandboxFontHosts = fontHosts }
 
 const WEASYPRINT_SANDBOX = `
 import sys, os

@@ -19,6 +19,7 @@ output:
 # PDF: rendering engine (weasyprint · prince · a11y-pdf · chromium · auto). weasyprint, prince and a11y-pdf produce PDF/UA-1.
 pdf:
   engine: auto
+  # fontHosts: [fonts.googleapis.com, fonts.gstatic.com]  # web fonts embedded for a11y-pdf (the default; none: off)
 
 # SMTP for "Send a test" in the editor (local Mailpit: `make up` starts it with docker compose)
 smtp:

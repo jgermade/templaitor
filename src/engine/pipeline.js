@@ -8,6 +8,7 @@ import { parseFrontmatter, resolveImports, applyLayout, expandImport, wrapFragme
 import { applyParams } from '../shared/imports.js'
 import { isPdf, pdfOptions, injectPrintCss, engineOptions, renderPdf } from './pdf.js'
 import { validatePdf } from './validate.js'
+import { fontHosts } from './web-fonts.js'
 import { accessibilityReport, imagesWithoutAlt } from './a11y.js'
 import { resolveCommands } from './commands.js'
 import { obfuscate, restore } from './guard.js'
@@ -121,6 +122,7 @@ export async function compileSource(project, { mjml, i18n = {}, links = {}, lang
   const pdf = format === 'pdf' ? pdfOptions(meta) : null
   if (pdf) {
     pdf.engine = pdf.engine || project.config.pdf?.engine || null
+    pdf.fontHosts = fontHosts(project.config.pdf?.fontHosts)
     html = injectPrintCss(html, pdf, { title: subjectRaw })
   }
   // document title (read by screen readers and used as the PDF title)
