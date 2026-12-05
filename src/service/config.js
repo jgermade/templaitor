@@ -33,10 +33,15 @@
 //     maxAttempts: 6
 //     rateLimitPerMinute: 120                    # per organization (API sends)
 //     retentionDays: 30                          # then the HTML/text/attachments of sent messages are purged (0 = keep)
+//   pdf:
+//     fontHosts: [fonts.googleapis.com, fonts.gstatic.com]  # (or TEMPLAITOR_PDF_FONT_HOSTS, comma separated; none: off)
+//                                                #   web-font style sheets downloaded and embedded in PDFs (the sandbox
+//                                                #   lets PDF engines read no network URL); https only, these hosts only
 
 import fs from 'node:fs'
 import path from 'node:path'
 import YAML from 'yaml'
+import { fontHosts } from '../engine/web-fonts.js'
 
 const CONFIG_FILES = ['templaitor.server.yml', 'templaitor.server.yaml']
 
@@ -89,6 +94,9 @@ export function loadServiceConfig({ cwd = process.cwd(), file, env = process.env
       projects: Object.fromEntries(Object.entries(storage.projects || {}).map(([slug, dir]) => [slug, path.resolve(cwd, dir)])),
     },
     smtp: smtpConfig?.host ? smtpConfig : null,
+    pdf: {
+      fontHosts: fontHosts(env.TEMPLAITOR_PDF_FONT_HOSTS ?? raw.pdf?.fontHosts),
+    },
     send: {
       maxAttempts: Number(raw.send?.maxAttempts || 6),
       rateLimitPerMinute: Number(raw.send?.rateLimitPerMinute || 120),

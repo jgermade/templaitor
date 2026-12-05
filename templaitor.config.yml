@@ -26,6 +26,7 @@ output:
 pdf:
   engine: auto
   validator: auto            # PDF/UA validator: a11y-pdf · verapdf · auto (a11y-pdf when installed, else veraPDF)
+  # fontHosts: [fonts.googleapis.com, fonts.gstatic.com]  # web fonts embedded for a11y-pdf (the default; none: off)
 
 # SMTP for "Send a test" in the editor (local Mailpit: `make up` starts it with docker compose)
 smtp:

@@ -25,7 +25,7 @@ const MIME = {
 const VIEWER_POSTS = new Set(['/api/preview', '/api/pdf', '/api/pdf/validate', '/api/attachment'])
 
 export async function createApp(config, { transportFactory, mailTransportFactory, log = console.log, editorDist = EDITOR_DIST } = {}) {
-  setPdfSandbox(true)
+  setPdfSandbox(true, { fontHosts: config.pdf?.fontHosts })
   const db = await openDatabase(config.database)
   const repo = createRepo(db)
   const mailer = createMailer(config, { transportFactory: mailTransportFactory, log })

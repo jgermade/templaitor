@@ -194,6 +194,7 @@ output:
 pdf:
   engine: auto           # weasyprint · prince · a11y-pdf · chromium · auto
   validator: auto        # PDF/UA validator: a11y-pdf · verapdf · auto (a11y-pdf if installed)
+  # fontHosts: [fonts.googleapis.com, fonts.gstatic.com]  # web fonts embedded for a11y-pdf (default; none: off)
 smtp:                    # optional: editor "Send" button (e.g. Mailpit)
   host: localhost
   port: 1025
@@ -349,9 +350,17 @@ Results of validating the demo invoice with veraPDF 1.30 (PDF/UA-1 profile). **S
 accessibility regulations is the priority, WeasyPrint is the recommended engine**: free and compliant.
 Prince is the commercial reference alternative. a11y-pdf is our own renderer (one static binary, no
 Python): it writes PDF/UA-1 only when the document has no accessibility errors and reports what it could not
-load (fonts, images, style sheets) as render warnings; it does not fetch network URLs, so web fonts fall back
-to its bundled Noto fonts. Chromium tags the PDF (structure, language, bookmarks) but
+load (fonts, images, style sheets) as render warnings. Chromium tags the PDF (structure, language, bookmarks) but
 does not reach PDF/UA-1: use it only for quick previews or when no other engine is available.
+
+**Web fonts.** a11y-pdf never fetches network URLs, and the hosted service's sandbox lets no engine fetch them.
+For those, templaitor downloads the web-font style sheets the document links (`<link rel="stylesheet">` or
+`@import`, as `<mj-font>` writes them) from the hosts in `pdf.fontHosts` (Google Fonts by default:
+`fonts.googleapis.com` and `fonts.gstatic.com`) and embeds them, fonts included as `data:` URLs, before
+rendering. Only https, only those exact hosts, no redirects, with size and time limits; downloads are kept in
+memory. Google Fonts serves TrueType to templaitor (a11y-pdf reads TrueType and OpenType, not WOFF/WOFF2).
+What cannot be downloaded is reported as a render warning and the engine falls back (a11y-pdf: its bundled
+Noto fonts). `pdf.fontHosts: none` turns it off. Behind an HTTP proxy, run Node with `NODE_USE_ENV_PROXY=1`.
 
 ### Validation: a11y-pdf or veraPDF
 
@@ -583,7 +592,9 @@ curl https://templaitor.example.com/v1/send -H "Authorization: Bearer tpl_…" -
 | `GET /v1/templates` | the organization's templates and languages |
 
 - **Security**: PDFs are rendered in a **sandbox** (only `data:` URLs and the project's static files load:
-  no `file:///…` of the server, no network); remote attachments can only reach public hosts (SSRF guard
+  no `file:///…` of the server, no network). Web fonts are downloaded by templaitor itself from the hosts of the
+  service's `pdf.fontHosts` (`TEMPLAITOR_PDF_FONT_HOSTS`; Google Fonts by default, `none` turns it off) and
+  embedded; a project's own `pdf.fontHosts` is ignored there. Remote attachments can only reach public hosts (SSRF guard
   checked at connection time); API keys, codes and session tokens are stored as HMAC hashes; per-org rate
   limit on sends.
 
@@ -645,6 +656,7 @@ src/engine/                compilation engine (ported from doomus-rs)
   design.js                design-mode annotation (node ids, editable regions, chips)
   a11y.js                  accessibility checker (WCAG 2.1 AA)
   pdf.js                   PDF engines
+  web-fonts.js             web-font style sheets downloaded and embedded (a11y-pdf, sandbox)
   validate.js              PDF validators: a11y-pdf.js (a11y-pdf) and verapdf.js (veraPDF)
   attachments.js           email attachments (local PDF templates per language, remote files)
   versions.js · history.js template versions (list, read, save, init) · git version store
