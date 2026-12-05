@@ -16,7 +16,7 @@ output:
   text: true                  # writes <name>.<locale>.txt
   subject: true               # writes <name>.<locale>.subject.txt
 
-# PDF: rendering engine (weasyprint · prince · chromium · auto). weasyprint and prince produce PDF/UA-1.
+# PDF: rendering engine (weasyprint · prince · a11y-pdf · chromium · auto). weasyprint, prince and a11y-pdf produce PDF/UA-1.
 pdf:
   engine: auto
 

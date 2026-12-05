@@ -191,7 +191,7 @@ output:
     filters: [money]     #   or a map, Jinja2 name → Django name: { money: currency }
     load: [shop_tags]    #   libraries that define them: {% load shop_tags %} where they are used
 pdf:
-  engine: auto           # weasyprint · prince · chromium · auto
+  engine: auto           # weasyprint · prince · a11y-pdf · chromium · auto
   validator: auto        # PDF/UA validator: a11y-pdf · verapdf · auto (a11y-pdf if installed)
 smtp:                    # optional: editor "Send" button (e.g. Mailpit)
   host: localhost
@@ -341,11 +341,15 @@ in the template frontmatter (`auto` = the first installed one, in this order):
 |---|---|---|---|
 | **WeasyPrint** (recommended) | ✓ compliant (106 rules ✓, 0 ✕) | Free (BSD) | `pip install weasyprint` (≥ 58) |
 | **Prince** | produces PDF/UA-1 (`--pdf-profile=PDF/UA-1`); not tested here | Commercial | princexml.com |
+| **a11y-pdf** | ✓ compliant (106 rules ✓, 0 ✕) | Free (MIT) | `cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli` (≥ 0.1.0), or `TEMPLAITOR_A11Y_PDF=/path/to/a11y-pdf` |
 | **Chromium** (Playwright) | ✕ not compliant (4 rules: XMP metadata, untagged content, links) | Free | `npm i -D playwright && npx playwright install chromium` |
 
 Results of validating the demo invoice with veraPDF 1.30 (PDF/UA-1 profile). **Since meeting the
 accessibility regulations is the priority, WeasyPrint is the recommended engine**: free and compliant.
-Prince is the commercial reference alternative. Chromium tags the PDF (structure, language, bookmarks) but
+Prince is the commercial reference alternative. a11y-pdf is our own renderer (one static binary, no
+Python): it writes PDF/UA-1 only when the document has no accessibility errors and reports what it could not
+load (fonts, images, style sheets) as render warnings; it does not fetch network URLs, so web fonts fall back
+to its bundled Noto fonts. Chromium tags the PDF (structure, language, bookmarks) but
 does not reach PDF/UA-1: use it only for quick previews or when no other engine is available.
 
 ### Validation: a11y-pdf or veraPDF

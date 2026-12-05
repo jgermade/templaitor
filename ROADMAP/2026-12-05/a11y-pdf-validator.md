@@ -42,11 +42,19 @@ gantt
     dateFormat YYYY-MM-DD
     section templaitor
     Plan                                   :done, p1, 2026-12-05, 1d
-    Validator abstraction and a11y-pdf      :v1, 2026-12-05, 1d
-    Config, CLI, API and editor             :v2, after v1, 1d
-    Tests and docs                          :v3, after v1, 1d
+    Validator abstraction and a11y-pdf      :done, v1, 2026-12-05, 1d
+    Config, CLI, API and editor             :done, v2, after v1, 1d
+    Tests and docs                          :done, v3, after v1, 1d
     section Later
-    a11y-pdf release binaries (a11y-pdf)    :l1, after v3, 2d
-    Binary in Dockerfile and setup script   :l2, after l1, 1d
-    a11y-pdf as a PDF engine                :l3, after l2, 5d
+    a11y-pdf release workflow (a11y-pdf)    :done, l1, 2026-12-05, 1d
+    a11y-pdf as a PDF engine                :done, l3, 2026-12-05, 1d
+    Release v0.1.0 (owner runs it)          :l4, after l3, 1d
+    Binary in Dockerfile and setup script   :l2, after l4, 1d
 ```
+
+## Status (2026-12-05, later)
+
+The PDF engine came before the Docker download: a11y-pdf's renderer paginates (margin boxes, named pages,
+running elements), so `pdf.engine: a11y-pdf` works with a locally built or installed binary. The Dockerfile
+and setup script download the release binary once the owner publishes v0.1.0 (Actions → Release on a11y-pdf's
+`main`).

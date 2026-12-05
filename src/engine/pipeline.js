@@ -354,7 +354,9 @@ export async function renderDraftPdf(project, draft, { engine } = {}) {
     throw err
   }
   const out = await renderPdf(r.html, r.pdf, { staticDir: project.staticDir, engine: engine || undefined })
-  return { pdf: out.pdf, engine: out.engine, result: r }
+  // what the engine reported (resources not loaded, accessibility errors) joins the compiler's warnings
+  const result = out.notes?.length ? { ...r, warnings: [...(r.warnings || []), ...out.notes] } : r
+  return { pdf: out.pdf, engine: out.engine, result }
 }
 
 /** Renders and validates (PDF/UA-1) with `opts.validator` (a11y-pdf · verapdf), else the project's / the first available */

@@ -6,7 +6,7 @@
 //   format: pdf
 //   layout: document.layout.mjml
 //   pdf:
-//     engine: weasyprint    # optional: weasyprint · prince · chromium · auto
+//     engine: weasyprint    # optional: weasyprint · prince · a11y-pdf · chromium · auto
 //     size: A4              # A4 · A5 · A3 · Letter · Legal
 //     orientation: portrait # portrait · landscape
 //     margin: 15mm          # or { top, right, bottom, left }
@@ -16,7 +16,7 @@
 //
 // The compiled HTML is the same for every engine: it uses standard paged-media
 // CSS (@page with margin boxes for header/footer), understood by WeasyPrint,
-// Prince and Chromium ≥ 131. Compilation still produces Jinja2 HTML; the PDF is
+// Prince, a11y-pdf and Chromium ≥ 131. Compilation still produces Jinja2 HTML; the PDF is
 // generated from the HTML once rendered with data.
 
 import fs from 'node:fs'
@@ -140,6 +140,8 @@ export function injectPrintCss(html, opts, { title = '' } = {}) {
  * PDF engines, in order of preference for accessibility (PDF/UA-1):
  * - weasyprint: free (BSD), produces PDF/UA-1 (`--pdf-variant pdf/ua-1`).
  * - prince: commercial, the PDF/UA reference (`--pdf-profile=PDF/UA-1`).
+ * - a11y-pdf: free (MIT), one native binary; PDF/UA-1 by construction (it reports what keeps a document
+ *   from it). Its CSS support is younger than WeasyPrint's.
  * - chromium: tags the PDF but does not meet PDF/UA-1 (metadata, artifacts, links).
  */
 export const PDF_ENGINES = {
@@ -153,13 +155,18 @@ export const PDF_ENGINES = {
     install: 'https://www.princexml.com/download/',
     bin: () => process.env.TEMPLAITOR_PRINCE || 'prince',
   },
+  'a11y-pdf': {
+    label: 'a11y-pdf', pdfua: true, license: 'Free (MIT)',
+    install: 'cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli  (≥ 0.1.0), or TEMPLAITOR_A11Y_PDF=/path',
+    bin: () => process.env.TEMPLAITOR_A11Y_PDF || 'a11y-pdf',
+  },
   chromium: {
     label: 'Chromium (Playwright)', pdfua: false, license: 'Free (Apache 2.0)',
     install: 'npm i -D playwright && npx playwright install chromium',
   },
 }
 
-export const ENGINE_ORDER = ['weasyprint', 'prince', 'chromium']
+export const ENGINE_ORDER = ['weasyprint', 'prince', 'a11y-pdf', 'chromium']
 
 const availability = new Map()
 
@@ -168,6 +175,10 @@ export function engineAvailable(id) {
     let ok = false
     if (id === 'chromium') {
       try { loadPlaywright(); ok = true } catch {}
+    } else if (id === 'a11y-pdf') {
+      // `render --root` and `--format json` arrived in 0.1.0
+      const r = spawnSync(PDF_ENGINES[id].bin(), ['render', '--help'], { encoding: 'utf8', timeout: 15000 })
+      ok = r.status === 0 && String(r.stdout).includes('--root')
     } else if (PDF_ENGINES[id]) {
       ok = spawnSync(PDF_ENGINES[id].bin(), ['--version'], { stdio: 'ignore', timeout: 15000 }).status === 0
     }
@@ -175,6 +186,9 @@ export function engineAvailable(id) {
   }
   return availability.get(id)
 }
+
+/** Forgets which engines are installed (tests, or after installing one) */
+export function resetEngineCache() { availability.clear() }
 
 export function listEngines() {
   return ENGINE_ORDER.map(id => ({ id, ...PDF_ENGINES[id], bin: undefined, available: engineAvailable(id) }))
@@ -198,6 +212,7 @@ export function engineOptions(opts) {
   return {
     weasyprint: { args: ['--pdf-variant', 'pdf/ua-1'] },
     prince: { args: ['--pdf-profile=PDF/UA-1'] },
+    'a11y-pdf': { args: ['render', '--allow-inaccessible', '--format', 'json'] },
     chromium: chromiumPdfOptions(opts),
   }
 }
@@ -221,15 +236,17 @@ export function chromiumPdfOptions(opts) {
 /**
  * Renders HTML (already rendered with data) to PDF.
  * `/static/...` paths are served from `staticDir`; other URLs (fonts, external images) load normally.
- * Returns { pdf: Buffer, engine }.
+ * Returns { pdf: Buffer, engine, notes: string[] } (`notes`: what the engine reported, e.g. resources
+ * that did not load).
  */
 export async function renderPdf(html, opts, { staticDir, engine } = {}) {
   const id = resolveEngine(engine ?? opts.engine)
-  if (sandbox && id === 'prince') throw httpErr(501, 'Prince cannot be restricted to the static directory: use WeasyPrint or Chromium in the hosted service')
+  if (sandbox && id === 'prince') throw httpErr(501, 'Prince cannot be restricted to the static directory: use WeasyPrint, a11y-pdf or Chromium in the hosted service')
+  if (id === 'a11y-pdf') return { ...(await renderA11yPdf(html, { staticDir })), engine: id }
   const pdf = id === 'chromium'
     ? await renderChromium(html, opts, { staticDir })
     : sandbox ? await renderWeasyprintSandboxed(html, { staticDir }) : await renderCli(id, html, { staticDir })
-  return { pdf, engine: id }
+  return { pdf, engine: id, notes: [] }
 }
 
 // ── Sandbox (hosted service) ──────────────────────────────────
@@ -322,6 +339,48 @@ async function renderCli(id, html, { staticDir }) {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+}
+
+/**
+ * a11y-pdf (https://github.com/jgermade/a11y-pdf): `a11y-pdf render` writes the PDF even when the document
+ * has accessibility errors (`--allow-inaccessible`: the editor shows them, and validation reports them), and
+ * prints a JSON report. It never fetches network URLs; in the hosted service `--root` keeps it inside the
+ * static directory, like the WeasyPrint sandbox.
+ */
+async function renderA11yPdf(html, { staticDir }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-pdf-'))
+  try {
+    const input = path.join(dir, 'document.html')
+    const output = path.join(dir, 'document.pdf')
+    const local = staticDir ? html.replace(/(["'(])\/static\//g, `$1${pathToFileUrl(staticDir)}/`) : html
+    fs.writeFileSync(input, local)
+    const base = staticDir || dir
+    const args = ['render', input, '--output', output, '--allow-inaccessible', '--format', 'json', '--base', base]
+    // nothing outside the static directory (or the temporary one) loads
+    if (sandbox) args.push('--root', staticDir ? fs.realpathSync(staticDir) : dir)
+    const { code, stdout, stderr } = await run(PDF_ENGINES['a11y-pdf'].bin(), args, 120000)
+    if ((code !== 0 && code !== 1) || !fs.existsSync(output)) {
+      throw httpErr(500, `a11y-pdf failed (${code}): ${stderr.split('\n').filter(l => l.trim()).slice(-3).join(' ').trim()}`)
+    }
+    let report = {}
+    try { report = JSON.parse(stdout) } catch {}
+    return { pdf: fs.readFileSync(output), notes: a11yPdfNotes(report) }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/** The report of `a11y-pdf render --format json` as messages for people */
+export function a11yPdfNotes(report = {}) {
+  const shorten = (u) => (u.length > 80 ? `${u.slice(0, 80)}…` : u)
+  // a URL linked twice (e.g. <link> and @import of the same web font) is reported once
+  return [...new Set([
+    ...(report.issues || []).map(i => `a11y-pdf ${i.severity} (${i.rule}): ${i.message}`),
+    ...(report.missing_glyphs ? [`a11y-pdf: characters without a glyph in any font: ${report.missing_glyphs}`] : []),
+    ...(report.unloaded_stylesheets || []).map(u => `a11y-pdf: style sheet not loaded: ${shorten(u)}`),
+    ...(report.unloaded_images || []).map(u => `a11y-pdf: image not loaded: ${shorten(u)}`),
+    ...(report.unloaded_fonts || []).map(f => `a11y-pdf: font not loaded: ${shorten(f.url)} (${f.reason})`),
+  ])]
 }
 
 // Chromium (Playwright): browser shared between requests

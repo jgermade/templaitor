@@ -109,7 +109,7 @@
                 </table>
               {:else if c.id === 'pdf-ua'}
                 {#if usedEngine}
-                  <p class="inv">Engine: <b>{usedEngine.label}</b> — {usedEngine.pdfua ? 'produces PDF/UA-1 (tags, language, title, bookmarks).' : 'tags the PDF but does not meet PDF/UA-1. Use WeasyPrint or Prince.'}</p>
+                  <p class="inv">Engine: <b>{usedEngine.label}</b> — {usedEngine.pdfua ? 'produces PDF/UA-1 (tags, language, title, bookmarks).' : 'tags the PDF but does not meet PDF/UA-1. Use WeasyPrint, Prince or a11y-pdf.'}</p>
                 {/if}
                 {#if store.view !== 'pdf'}
                   <p class="inv">Open the <b>PDF</b> view to validate it (a11y-pdf or veraPDF).</p>
