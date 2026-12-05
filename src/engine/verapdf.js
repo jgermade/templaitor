@@ -1,5 +1,5 @@
 // PDF validation with veraPDF (https://verapdf.org), the reference validator for
-// PDF/UA and PDF/A. Used in this order:
+// PDF/UA and PDF/A (validate.js chooses between it and a11y-pdf). Found in this order:
 //   1. TEMPLAITOR_VERAPDF: path to the veraPDF executable
 //   2. `verapdf` in the PATH
 //   3. Docker with the official image (TEMPLAITOR_VERAPDF_IMAGE, default verapdf/cli:latest)
@@ -13,7 +13,7 @@ import { run } from './pdf.js'
 const IMAGE = () => process.env.TEMPLAITOR_VERAPDF_IMAGE || 'verapdf/cli:latest'
 
 // Plain-language explanations of the most common PDF/UA-1 rules
-const HINTS = {
+export const HINTS = {
   '7.1-3': 'Some content is neither tagged nor marked as an artifact (usually headers/footers or decoration the engine does not tag).',
   '7.1-8': 'The XMP metadata with the PDF/UA identifier (pdfuaid:part) is missing.',
   '7.1-9': 'The metadata does not include the document title (dc:title).',
@@ -44,11 +44,14 @@ export function verapdfRunner() {
 
 export function resetVerapdfCache() { cached = null }
 
+// (compatibility: validatePdf, the validator choice, lives in validate.js)
+export { validatePdf } from './validate.js'
+
 /**
  * Validates a PDF (Buffer) against PDF/UA-1 (`flavour: 'ua1'`) or another veraPDF profile (e.g. '2b', 'ua2').
- * Devuelve { validator, profile, compliant, passedRules, failedRules, failedChecks, rules: [...] }
+ * Returns { validator, profile, compliant, passedRules, failedRules, failedChecks, rules: [...] }
  */
-export async function validatePdf(pdf, { flavour = 'ua1' } = {}) {
+export async function validateWithVerapdf(pdf, { flavour = 'ua1' } = {}) {
   const runner = verapdfRunner()
   if (!runner) {
     const err = new Error('veraPDF is not available: install it (https://verapdf.org/software/) or use Docker (`make verapdf` pulls the verapdf/cli image)')

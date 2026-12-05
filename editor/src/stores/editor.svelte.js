@@ -57,6 +57,7 @@ class EditorStore {
   pdfEngine = $state(null) // engine chosen in the PDF view (null = the template's/config's)
   syntax = $state(readSyntax()) // output syntax chosen in the editor: 'jinja2' | 'django' (null = the project's output.syntax)
   pdfEngineUsed = $state(null)
+  pdfValidator = $state(null) // validator chosen in the PDF view (null = the project's / the first available)
   pdfValidation = $state(null) // { status: 'running' | 'done' | 'error', result, error, stale }
   history = $state([])
   future = $state([])

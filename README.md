@@ -192,6 +192,7 @@ output:
     load: [shop_tags]    #   libraries that define them: {% load shop_tags %} where they are used
 pdf:
   engine: auto           # weasyprint · prince · chromium · auto
+  validator: auto        # PDF/UA validator: a11y-pdf · verapdf · auto (a11y-pdf if installed)
 smtp:                    # optional: editor "Send" button (e.g. Mailpit)
   host: localhost
   port: 1025
@@ -322,12 +323,12 @@ pdf:
 - `templaitor compile` writes `<name>.<locale>.html` (Jinja2 — or Django — + `@page` paged-media CSS) and
   `<name>.<locale>.pdf.json` (engine, page and per-engine options) so the backend can render the PDF with
   its data at runtime. `compile --pdf` adds `<name>.<locale>.sample.pdf` with the demo data and
-  `compile --validate` also validates them with veraPDF.
+  `compile --validate` also validates them (a11y-pdf or veraPDF, see *Validation*).
 - `templaitor pdf group/name [--lang es] [--data data.json5] [-o out.pdf] [--engine weasyprint] [--validate]`
-- `templaitor validate file.pdf [--flavour ua1]` validates any PDF; `templaitor engines` lists the
-  installed engines and validator.
+- `templaitor validate file.pdf [--flavour ua1] [--validator a11y-pdf|verapdf]` validates any PDF;
+  `templaitor engines` lists the installed engines and validators.
 - In the editor: **PDF** view (the real PDF, re-rendered on edit, with an engine selector, download and a
-  **Validate PDF/UA (veraPDF)** button), format and page options under "Template", a "Page break" block and
+  **Validate PDF/UA** button, with an *a11y-pdf · veraPDF* choice when both are installed), format and page options under "Template", a "Page break" block and
   the subject used as the document **title**.
 
 ### Rendering engines
@@ -347,12 +348,21 @@ accessibility regulations is the priority, WeasyPrint is the recommended engine*
 Prince is the commercial reference alternative. Chromium tags the PDF (structure, language, bookmarks) but
 does not reach PDF/UA-1: use it only for quick previews or when no other engine is available.
 
-### Validation with veraPDF
+### Validation: a11y-pdf or veraPDF
 
-[veraPDF](https://verapdf.org) is the reference validator for PDF/UA and PDF/A. templaitor uses the
-`verapdf` executable (or `TEMPLAITOR_VERAPDF=/path`) or, otherwise, Docker with the official image:
-`make verapdf` pulls it and `make pdf-tools` checks engines and validator. Failing rules are shown with
-their ISO 14289-1 clause and an explanation.
+Two validators, with the same report (failing rules with their ISO 14289-1 clause and an explanation):
+
+| Validator | Checks | Runs as | Install |
+|---|---|---|---|
+| **[a11y-pdf](https://github.com/jgermade/a11y-pdf)** | PDF/UA-1: the rules of the veraPDF profile plus two that PAC checks; results agree with PAC | one native binary | `cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli` (or `TEMPLAITOR_A11Y_PDF=/path`) |
+| **[veraPDF](https://verapdf.org)** | PDF/UA-1, PDF/UA-2 and PDF/A (`--flavour 2b`…) | Java, or Docker with the official image | `verapdf` in the PATH (or `TEMPLAITOR_VERAPDF=/path`), or `make verapdf` (Docker) |
+
+Choose with `pdf.validator: auto | a11y-pdf | verapdf` in `templaitor.config.yml`, `--validator` in the CLI,
+or `TEMPLAITOR_PDF_VALIDATOR`. `auto` uses a11y-pdf for PDF/UA-1 when it is installed (no Java or Docker),
+otherwise veraPDF; other profiles always use veraPDF. a11y-pdf's *needs-review* results (human judgment,
+such as the quality of alternative text) are listed apart and do not fail the validation. The demo invoice
+rendered with WeasyPrint passes with both; with Chromium both report it as not PDF/UA-1.
+`make pdf-tools` checks engines and validators.
 
 ## Data contract
 
@@ -623,12 +633,14 @@ src/shared/                code shared by Node and the browser
   components.js            component catalog (attributes, valid nesting)
   imports.js               $import calls with parameters
   semantics.js             paragraph / heading semantics
+  django.js                Jinja2 → Django translation of the compiled output (output.syntax: django)
   attachments.js           attachments frontmatter (normalized list)
 src/engine/                compilation engine (ported from doomus-rs)
   pipeline.js              frontmatter → $import/layout → $ commands → guard → MJML → HTML/TXT
   design.js                design-mode annotation (node ids, editable regions, chips)
   a11y.js                  accessibility checker (WCAG 2.1 AA)
-  pdf.js · verapdf.js      PDF engines and veraPDF validation
+  pdf.js                   PDF engines
+  validate.js              PDF validators: a11y-pdf.js (a11y-pdf) and verapdf.js (veraPDF)
   attachments.js           email attachments (local PDF templates per language, remote files)
   versions.js · history.js template versions (list, read, save, init) · git version store
   snapshot.js              versions exported from git for deployments without .git (read-only store)

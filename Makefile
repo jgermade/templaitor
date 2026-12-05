@@ -75,6 +75,8 @@ verapdf:
 pdf-tools: verapdf
 	@command -v weasyprint >/dev/null 2>&1 && weasyprint --version || \
 		echo "→ Install WeasyPrint (recommended PDF/UA engine): pip install weasyprint"
+	@command -v a11y-pdf >/dev/null 2>&1 || [ -n "$$TEMPLAITOR_A11Y_PDF" ] || \
+		echo "→ Optional PDF/UA-1 validator without Java/Docker: cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli"
 	@node bin/templaitor.js engines --cwd $(PROJECT)
 
 build: node_modules

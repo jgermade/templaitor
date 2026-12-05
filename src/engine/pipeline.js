@@ -7,7 +7,7 @@ import { convert as htmlToText } from 'html-to-text'
 import { parseFrontmatter, resolveImports, applyLayout, expandImport, wrapFragment, readLayoutFile, layoutFormat } from './resolver.js'
 import { applyParams } from '../shared/imports.js'
 import { isPdf, pdfOptions, injectPrintCss, engineOptions, renderPdf } from './pdf.js'
-import { validatePdf } from './verapdf.js'
+import { validatePdf } from './validate.js'
 import { accessibilityReport, imagesWithoutAlt } from './a11y.js'
 import { resolveCommands } from './commands.js'
 import { obfuscate, restore } from './guard.js'
@@ -216,7 +216,7 @@ export async function compileTemplate(project, id, { log = console.log, samplePd
         fs.writeFileSync(`${base}.sample.pdf`, sample)
         log?.(`  ✓ ${p.name}.${r.locale}.sample.pdf (${engine})`)
         if (validate) {
-          const v = await validatePdf(sample)
+          const v = await validatePdf(sample, { validator: project.config.pdf?.validator })
           log?.(`    ${v.compliant ? '✓' : '✕'} ${v.profile} · ${v.passedRules} rules ✓ · ${v.failedRules} ✕`)
           for (const rule of v.rules) issues.push({ level: 'pdfua', template: p.id, locale: r.locale, message: `${rule.id} (${rule.checks}×) ${rule.hint || rule.description}` })
         }
@@ -357,10 +357,10 @@ export async function renderDraftPdf(project, draft, { engine } = {}) {
   return { pdf: out.pdf, engine: out.engine, result: r }
 }
 
-/** Renders and validates with veraPDF (PDF/UA-1) */
+/** Renders and validates (PDF/UA-1) with `opts.validator` (a11y-pdf · verapdf), else the project's / the first available */
 export async function validateDraftPdf(project, draft, opts = {}) {
   const { pdf, engine, result } = await renderDraftPdf(project, draft, opts)
-  return { engine, locale: result.locale, validation: await validatePdf(pdf, { flavour: opts.flavour || 'ua1' }) }
+  return { engine, locale: result.locale, validation: await validatePdf(pdf, { flavour: opts.flavour || 'ua1', validator: opts.validator || project.config.pdf?.validator }) }
 }
 
 const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
