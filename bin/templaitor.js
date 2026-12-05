@@ -5,18 +5,21 @@ import fs from 'node:fs'
 import { readTemplate } from '../src/engine/project.js'
 import { compileProject, renderDraftPdf } from '../src/engine/pipeline.js'
 import { closePdfBrowser, listEngines, resolveEngine } from '../src/engine/pdf.js'
-import { validatePdf, verapdfRunner } from '../src/engine/verapdf.js'
+import { validatePdf, listValidators, resolveValidator } from '../src/engine/validate.js'
 
-const HELP = `templaitor — MJML templates → HTML/TXT with Jinja2, and PDF documents
+const HELP = `templaitor — MJML templates → HTML/TXT with Jinja2 (or Django), and PDF documents
 
 Usage:
   templaitor compile [template] [--watch]    Compile all templates (or one) to outDir
                      [--pdf] [--validate]    …also render sample PDFs (demo data) and validate them
-  templaitor pdf <template> [--lang es] [--data data.json5] [-o out.pdf] [--engine weasyprint] [--validate]
+                     [--validator a11y-pdf|verapdf]  PDF validator (default: pdf.validator of the config, auto)
+                     [--syntax jinja2|django]  Output syntax (default: output.syntax of the config, jinja2)
+                     [--out-dir <dir>]       Write to another folder (e.g. one output per syntax)
+  templaitor pdf <template> [--lang es] [--data data.json5] [-o out.pdf] [--engine weasyprint] [--validate] [--validator …]
                                               Render a PDF template (and validate it with veraPDF)
-  templaitor validate <file.pdf> [--flavour ua1]
-                                              Validate a PDF with veraPDF (PDF/UA-1 by default)
-  templaitor engines                          Available PDF engines and validator
+  templaitor validate <file.pdf> [--flavour ua1] [--validator a11y-pdf|verapdf]
+                                              Validate a PDF (PDF/UA-1 by default) with a11y-pdf or veraPDF
+  templaitor engines                          Available PDF engines and validators
   templaitor editor [--port 3333] [--open]    Open the visual editor
   templaitor new <group/name> [--layout x]    Create a new template
   templaitor types [--out templates.d.ts]     TypeScript types of the templates' data contracts
@@ -59,7 +62,10 @@ async function main() {
     return
   }
 
-  const project = loadProject(cwd)
+  const outDir = flag('out-dir')
+  const project = loadProject(cwd, typeof outDir === 'string' ? { outDir: path.resolve(outDir) } : {})
+  // --validator a11y-pdf|verapdf: the PDF validator of every command (compile --validate, pdf --validate, validate)
+  if (validatorFlag()) project.config.pdf = { ...(project.config.pdf || {}), validator: validatorFlag() }
 
   if (cmd === 'types') {
     // TypeScript declarations of the data contracts → stdout or --out file
@@ -91,8 +97,9 @@ async function main() {
 
   if (cmd === 'compile') {
     const run = async () => {
-      const { files, issues } = await compileProject(project, { target, samplePdf: !!flag('pdf') || !!flag('validate'), validate: !!flag('validate') })
-      console.log(`\n${files.length} file(s) in ${path.relative(process.cwd(), project.outDir) || '.'}` +
+      const syntax = typeof flag('syntax') === 'string' ? flag('syntax') : undefined
+      const { files, issues } = await compileProject(project, { target, samplePdf: !!flag('pdf') || !!flag('validate'), validate: !!flag('validate'), syntax })
+      console.log(`\n${files.length} file(s) in ${path.relative(process.cwd(), project.outDir) || '.'} (${syntax || project.output.syntax})` +
         (issues.length ? ` · ${issues.length} warning(s)` : ''))
       return issues
     }
@@ -125,14 +132,14 @@ async function main() {
     for (const w of result.warnings) console.warn(`  [warn] ${w}`)
     console.log(`✓ ${path.relative(process.cwd(), out)} (${Math.round(pdf.length / 1024)} KB · ${used})`)
     await closePdfBrowser()
-    if (flag('validate')) process.exitCode = printValidation(await validatePdf(pdf)) ? 0 : 1
+    if (flag('validate')) process.exitCode = printValidation(await validatePdf(pdf, { validator: project.config.pdf?.validator })) ? 0 : 1
     return
   }
 
   if (cmd === 'validate') {
     if (!target) throw new Error('Missing PDF: templaitor validate file.pdf')
     const flavour = typeof flag('flavour') === 'string' ? flag('flavour') : 'ua1'
-    process.exitCode = printValidation(await validatePdf(fs.readFileSync(path.resolve(target)), { flavour })) ? 0 : 1
+    process.exitCode = printValidation(await validatePdf(fs.readFileSync(path.resolve(target)), { flavour, validator: project.config.pdf?.validator })) ? 0 : 1
     return
   }
 
@@ -144,8 +151,13 @@ async function main() {
       console.log(`  ${e.available ? '✓' : '·'} ${e.id.padEnd(11)} ${e.label.padEnd(22)} ${e.pdfua ? 'PDF/UA-1' : 'no PDF/UA'}  ${e.license}${e.available ? '' : `  → ${e.install}`}`)
     }
     console.log(`  Default: ${def}${project.config.pdf?.engine ? ` (config: ${project.config.pdf.engine})` : ' (auto)'}`)
-    const v = verapdfRunner()
-    console.log(`Validator: ${v ? `✓ ${v.label}` : '· veraPDF not available (make verapdf)'}`)
+    let dv = null
+    try { dv = resolveValidator(project.config.pdf?.validator) } catch {}
+    console.log('PDF validators:')
+    for (const v of listValidators()) {
+      console.log(`  ${v.available ? '✓' : '·'} ${v.id.padEnd(11)} ${v.label.padEnd(22)} ${v.profiles.length > 1 ? 'PDF/UA and PDF/A' : 'PDF/UA-1'}${v.available ? '' : `  → ${v.install}`}`)
+    }
+    console.log(`  Default: ${dv || '—'}${project.config.pdf?.validator ? ` (config: ${project.config.pdf.validator})` : ' (auto)'}`)
     return
   }
 
@@ -169,7 +181,13 @@ async function main() {
 function printValidation(v) {
   console.log(`${v.compliant ? '✓ Compliant' : '✕ Not compliant'} ${v.profile} — ${v.passedRules} rules ✓ · ${v.failedRules} ✕ (${v.validator})`)
   for (const r of v.rules) console.log(`  ✕ ${r.id} (${r.checks}×) ${r.hint || r.description}`)
+  if (v.review?.length) console.log(`  ${v.review.length} rule(s) need a human review: ${v.review.map(r => r.id).join(', ')}`)
   return v.compliant
+}
+
+function validatorFlag() {
+  const v = flag('validator')
+  return typeof v === 'string' ? v : undefined
 }
 
 main().catch((err) => {

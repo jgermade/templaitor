@@ -55,11 +55,11 @@ export interface Engine<T extends object = BundledTemplateData> {
   /** A PDF template rendered with data */
   pdf<K extends keyof T & string>(id: K, options?: RenderOptions<T[K]> & { engine?: 'weasyprint' | 'prince' | 'chromium' }):
     Promise<{ pdf: Buffer; engine: string; locale: string; title: string; version: RenderedMessage['version'] }>
-  /** The Jinja2 output of a template in one language, without data */
-  compile(id: keyof T & string, options?: { lang?: string }):
-    Promise<{ format: 'email' | 'pdf'; locale: string; subject: string; html: string; text: string; attachments: AttachmentInfo[]; warnings: string[] }>
+  /** The compiled output of a template in one language, without data, in Jinja2 or Django syntax (default: output.syntax) */
+  compile(id: keyof T & string, options?: { lang?: string; syntax?: OutputSyntax }):
+    Promise<{ syntax: OutputSyntax; format: 'email' | 'pdf'; locale: string; subject: string; html: string; text: string; attachments: AttachmentInfo[]; warnings: string[] }>
   /** Writes the compiled output (and templates.d.ts) to outDir */
-  build(options?: { id?: string; log?: ((line: string) => void) | null }): Promise<{ files: string[]; issues: { level: string; template: string; locale: string; message: string }[] }>
+  build(options?: { id?: string; log?: ((line: string) => void) | null; syntax?: OutputSyntax }): Promise<{ files: string[]; issues: { level: string; template: string; locale: string; message: string }[] }>
   /** JSON Schema (2020-12) of the template's data contract, or null when it declares none */
   schema(id: keyof T & string, options?: { version?: VersionSpec }): Promise<Record<string, unknown> | null>
   /** TypeScript declarations of every template's data */
@@ -67,6 +67,17 @@ export interface Engine<T extends object = BundledTemplateData> {
   versions(id: string, options?: { kind?: 'template' | 'component' | 'layout'; limit?: number }): Promise<Version[]>
   version(id: string, rev: string, options?: { kind?: 'template' | 'component' | 'layout' }): Promise<Version & { mjml: string; yml?: string | null; data?: string | null }>
 }
+
+/** Syntax of the compiled output: Jinja2 (minijinja, Jinja2, Tera…) or the Django template language */
+export type OutputSyntax = 'jinja2' | 'django'
+
+/** Translates the Jinja2 tokens of a compiled output to the Django template language (what it cannot express is kept and reported) */
+export function jinjaToDjango(source: string, options?: {
+  /** The backend's own Django filters: names, or Jinja2 name → Django name */
+  filters?: string[] | Record<string, string>
+  /** Tag libraries to {% load %} when the output uses one of those filters */
+  load?: string[] | string
+}): { text: string; warnings: string[] }
 
 /** Folder of the templaitor project shipped with this package */
 export const BUNDLED_PROJECT: string

@@ -23,7 +23,7 @@ export const api = {
   createComponent: (comp) => request('POST', 'api/components', comp),
   remove: (id, kind = 'template') => request('DELETE', `api/template?${q({ id, kind })}`),
   preview: (draft) => request('POST', 'api/preview', draft),
-  compile: (id) => request('POST', 'api/compile', { id }),
+  compile: (id, syntax) => request('POST', 'api/compile', { id, syntax }),
   send: (draft) => request('POST', 'api/send', draft),
   pdf: async (draft) => {
     const res = await fetch('api/pdf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) })

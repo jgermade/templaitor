@@ -12,7 +12,7 @@ import {
 } from '../engine/project.js'
 import { previewDraft, compileProject, compileSource, langsOf, renderDraftPdf, validateDraftPdf, renderDraftAttachments } from '../engine/pipeline.js'
 import { listEngines, resolveEngine } from '../engine/pdf.js'
-import { verapdfRunner } from '../engine/verapdf.js'
+import { listValidators, resolveValidator } from '../engine/validate.js'
 import { readLinks } from '../engine/project.js'
 import { renderJinja } from '../engine/render.js'
 import { listVersions, readVersion, saveVersion, initVersions, resolveVersion } from '../engine/versions.js'
@@ -39,6 +39,7 @@ export function createRoutes(project) {
       defaultLocale: project.defaultLocale,
       templatesDir: path.relative(project.cwd, project.templatesDir),
       outDir: path.relative(project.cwd, project.outDir),
+      syntax: project.output.syntax,
       layouts: listMjmlFiles(project.layoutsDir),
       files: [
         ...listMjmlFiles(project.layoutsDir).map(f => rel(project, path.join(project.layoutsDir, f))),
@@ -61,10 +62,10 @@ export function createRoutes(project) {
 
     'GET /api/layouts': () => listLayouts(project),
 
-    // PDF/UA-1 validation (veraPDF) of the draft's PDF
+    // PDF/UA-1 validation (a11y-pdf or veraPDF) of the draft's PDF
     'POST /api/pdf/validate': ({ body }) => validateDraftPdf(project, {
       mjml: body.mjml, yml: body.yml, data: body.data, langKey: body.lang, kind: previewKind(body.kind),
-    }, { engine: body.engine }),
+    }, { engine: body.engine, validator: body.validator || undefined }),
 
     'POST /api/layouts': ({ body }) => createLayout(project, body.id, { format: body.format === 'pdf' ? 'pdf' : 'email' }),
 
@@ -105,11 +106,11 @@ export function createRoutes(project) {
     },
 
     'POST /api/preview': ({ body }) => previewDraft(project, {
-      mjml: body.mjml, yml: body.yml, data: body.data, langKey: body.lang, mode: body.mode, kind: previewKind(body.kind),
+      mjml: body.mjml, yml: body.yml, data: body.data, langKey: body.lang, mode: body.mode, kind: previewKind(body.kind), syntax: body.syntax || undefined,
     }),
 
     'POST /api/compile': async ({ body }) => {
-      const r = await compileProject(project, { target: body?.id, log: null, samplePdf: !!body?.samplePdf })
+      const r = await compileProject(project, { target: body?.id, log: null, samplePdf: !!body?.samplePdf, ...(body?.syntax ? { syntax: body.syntax } : {}) })
       return { files: r.files.map(f => path.relative(project.cwd, f)), issues: r.issues }
     },
 
@@ -280,8 +281,12 @@ function pdfInfo(project) {
   const engines = listEngines()
   let defaultEngine = null
   try { defaultEngine = resolveEngine(project.config.pdf?.engine) } catch {}
-  const v = verapdfRunner()
-  return { engines, defaultEngine, configured: project.config.pdf?.engine || 'auto', verapdf: v ? v.label : null }
+  const validators = listValidators().map(({ id, label, available, profiles }) => ({ id, label, available, profiles }))
+  let defaultValidator = null
+  try { defaultValidator = resolveValidator(project.config.pdf?.validator) } catch {}
+  const label = validators.find(v => v.id === defaultValidator)?.label ?? null
+  // (`verapdf`: label of the default validator, kept for older editors)
+  return { engines, defaultEngine, configured: project.config.pdf?.engine || 'auto', validators, defaultValidator, verapdf: label }
 }
 
 const kindOf = (k) => (k === 'component' ? 'component' : 'template')

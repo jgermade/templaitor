@@ -109,14 +109,14 @@
                 </table>
               {:else if c.id === 'pdf-ua'}
                 {#if usedEngine}
-                  <p class="inv">Engine: <b>{usedEngine.label}</b> — {usedEngine.pdfua ? 'produces PDF/UA-1 (tags, language, title, bookmarks).' : 'tags the PDF but does not meet PDF/UA-1. Use WeasyPrint or Prince.'}</p>
+                  <p class="inv">Engine: <b>{usedEngine.label}</b> — {usedEngine.pdfua ? 'produces PDF/UA-1 (tags, language, title, bookmarks).' : 'tags the PDF but does not meet PDF/UA-1. Use WeasyPrint, Prince or a11y-pdf.'}</p>
                 {/if}
                 {#if store.view !== 'pdf'}
-                  <p class="inv">Open the <b>PDF</b> view to validate it with veraPDF.</p>
+                  <p class="inv">Open the <b>PDF</b> view to validate it (a11y-pdf or veraPDF).</p>
                 {:else if !validation}
-                  <p class="inv">Click "Validate PDF/UA (veraPDF)" in the PDF toolbar.</p>
+                  <p class="inv">Click "Validate PDF/UA" in the PDF toolbar.</p>
                 {:else if validation.status === 'running'}
-                  <p class="inv">Validating with veraPDF…</p>
+                  <p class="inv">Validating…</p>
                 {:else if validation.status === 'error'}
                   <div class="issue error"><p>{validation.error}</p></div>
                 {:else}
@@ -129,8 +129,16 @@
                     <div class="issue error">
                       <p><code>{r.specification?.replace('ISO ', '')} {r.id}</code> · {r.checks}×</p>
                       <p class="hint"><Icon name="arrow-right" size={12} /> {r.hint || r.description}</p>
+                      {#if r.findings?.length}
+                        <ul class="findings">
+                          {#each r.findings.slice(0, 5) as f}<li>{f.message}{f.page ? ` · page ${f.page}` : ''}{f.path ? ` · ${f.path}` : ''}</li>{/each}
+                        </ul>
+                      {/if}
                     </div>
                   {/each}
+                  {#if v.review?.length}
+                    <p class="inv">Needs a human review ({v.review.length}): {v.review.map(r => r.description).join(' · ')}</p>
+                  {/if}
                 {/if}
               {/if}
             </div>
@@ -142,6 +150,7 @@
 </aside>
 
 <style>
+  .findings { margin: 4px 0 0; padding-left: 16px; color: var(--muted); }
   .report { background: var(--panel); border-left: 1px solid var(--border); overflow: auto; min-height: 0; font-size: 12.5px; }
   header { padding: 14px 16px 10px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--panel); z-index: 1; }
   h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }

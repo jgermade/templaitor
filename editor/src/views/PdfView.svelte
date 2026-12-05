@@ -1,6 +1,7 @@
 <script>
   import Icon from '../components/Icon.svelte'
-  // Real PDF of the draft with the demo data (re-rendered on edit) + engine and veraPDF validation
+  import Choice from '../components/Choice.svelte'
+  // Real PDF of the draft with the demo data (re-rendered on edit) + engine and PDF/UA validation (a11y-pdf or veraPDF)
   import { untrack, onDestroy } from 'svelte'
   import { store } from '../stores/editor.svelte.js'
   import { api } from '../lib/api.js'
@@ -13,6 +14,10 @@
 
   const engines = $derived(store.project?.pdf?.engines || [])
   const configured = $derived(store.pdfSettings.engine || store.project?.pdf?.configured || 'auto')
+  // validators installed here (a11y-pdf, veraPDF); the choice is shown when there are several
+  const validators = $derived((store.project?.pdf?.validators || []).filter(v => v.available))
+  const validator = $derived(validators.find(v => v.id === store.pdfValidator) ?? validators.find(v => v.id === store.project?.pdf?.defaultValidator) ?? validators[0] ?? null)
+  const VALIDATOR_ICONS = { 'a11y-pdf': 'a11y', verapdf: 'check' }
   const draft = () => ({ kind: store.kind, name: store.doc.name, mjml: store.doc.mjml, yml: store.doc.yml, data: store.doc.data, lang: store.lang, engine: store.pdfEngine || undefined })
 
   let lastKey = null
@@ -57,7 +62,7 @@
   async function validate() {
     store.pdfValidation = { status: 'running' }
     try {
-      const r = await api.validatePdf(draft())
+      const r = await api.validatePdf({ ...draft(), validator: validator?.id })
       store.pdfValidation = { status: 'done', result: r.validation, engine: r.engine, locale: r.locale }
     } catch (e) {
       store.pdfValidation = { status: 'error', error: e.message }
@@ -83,9 +88,13 @@
       </span>
     {/if}
     <span class="grow"></span>
-    <button onclick={validate} disabled={store.pdfValidation?.status === 'running' || !store.project?.pdf?.verapdf}
-      title={store.project?.pdf?.verapdf ? `Validate with ${store.project.pdf.verapdf}` : 'veraPDF not available (make verapdf)'}>
-      {#if store.pdfValidation?.status === 'running'}Validating…{:else}<Icon name="check" size={14} /> Validate PDF/UA (veraPDF){/if}
+    {#if validators.length > 1}
+      <Choice label="PDF/UA validator" size="sm" value={validator?.id} onchange={(v) => (store.pdfValidator = v)}
+        options={validators.map(v => ({ value: v.id, label: v.id === 'verapdf' ? 'veraPDF' : 'a11y-pdf', icon: VALIDATOR_ICONS[v.id], title: v.label }))} />
+    {/if}
+    <button onclick={validate} disabled={store.pdfValidation?.status === 'running' || !validator}
+      title={validator ? `Validate with ${validator.label}` : 'No PDF validator available: install a11y-pdf or veraPDF (make verapdf)'}>
+      {#if store.pdfValidation?.status === 'running'}Validating…{:else}<Icon name="check" size={14} /> Validate PDF/UA{validator ? ` (${validator.id === 'verapdf' ? 'veraPDF' : 'a11y-pdf'})` : ''}{/if}
     </button>
     {#if url}
       <a class="download" href={url} download={`${store.doc.name}.${store.project?.locales?.[store.lang] || store.lang}.pdf`}><Icon name="download" size={14} /> Download</a>
@@ -107,7 +116,7 @@
 
 <style>
   .pdf { display: flex; flex-direction: column; height: 100%; background: #e4e4e7; }
-  .toolbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); font-size: 12px; }
+  .toolbar { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); font-size: 12px; }
   .toolbar label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
   .toolbar select { font-size: 12px; }
   .badge { white-space: nowrap; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #f4f4f5; color: #3f3f46; }

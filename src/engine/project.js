@@ -9,11 +9,12 @@
 //     <group>/<name>/<name>.mjml   template
 //                    <name>.yml    subject + messages per language
 //                    <name>.json5  demo data for the preview
-//   dist/                         compiled output (Jinja2)
+//   dist/                         compiled output (Jinja2, or Django with output.syntax: django)
 
 import fs from 'node:fs'
 import path from 'node:path'
 import YAML from 'yaml'
+import { normalizeSyntax, normalizeDjangoOptions } from '../shared/django.js'
 import JSON5 from 'json5'
 import { resolveImports, resolveImportPath, parseFrontmatter, readLayoutFile, layoutFormat } from './resolver.js'
 import { findImportCalls, normalizeParams } from '../shared/imports.js'
@@ -53,7 +54,8 @@ export function loadProject(cwd = process.cwd(), overrides = {}) {
     staticDir: path.resolve(templatesDir, config.static ?? '_shared'),
     locales: { ...DEFAULT_LOCALES, ...(config.locales || {}) },
     defaultLocale: config.defaultLocale || Object.keys(config.locales || { en: 1 })[0],
-    output: { text: true, subject: true, ...(config.output || {}) },
+    // syntax of the compiled output: jinja2 (default) or django
+    output: { text: true, subject: true, ...(config.output || {}), syntax: normalizeSyntax(config.output?.syntax), django: normalizeDjangoOptions(config.output?.django) },
     smtp: config.smtp || null,
     // prefix the editor uses when inserting images from `static` (resolved at runtime)
     assetsUrl: config.assetsUrl ?? '{{ assets_url }}',

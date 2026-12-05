@@ -13,7 +13,7 @@
   let el
   let view
 
-  const langs = { xml: () => xml(), yaml: () => yaml(), json5: () => javascript() }
+  const langs = { xml: () => xml(), yaml: () => yaml(), json5: () => javascript(), text: () => [] }
 
   onMount(() => {
     view = new EditorView({

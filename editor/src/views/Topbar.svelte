@@ -118,7 +118,7 @@
   </button>
   <VersionsPanel bind:open={versionsOpen} />
   {#if session.canEdit}
-    <button class="ghost" onclick={() => store.compile()} title="Compile to {store.project?.outDir}/"><Icon name="settings" size={15} /> Compile</button>
+    <button class="ghost" onclick={() => store.compile()} title="Compile to {store.project?.outDir}/ ({store.outputSyntax === 'django' ? 'Django' : 'Jinja2'} syntax; choose it in Code › Output)"><Icon name="settings" size={15} /> Compile</button>
     <button class="save" class:primary={store.dirty} disabled={!store.dirty} onclick={() => store.save()} title="Save (Ctrl+S)">
       {store.dirty ? 'Save' : 'Saved'}
     </button>

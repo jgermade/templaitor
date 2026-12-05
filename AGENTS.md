@@ -44,7 +44,8 @@ and their reasons, results, and what is pending. `<summary>` is a kebab-case slu
   `templates/`, regenerate `templates.d.ts` (`node bin/templaitor.js types --out templates.d.ts`): the npm
   package ships it and a test checks it is up to date.
 - `src/shared/` must stay browser-safe (no Node imports): it is bundled into the editor.
-- Compiled output must keep Jinja2 tokens intact (`{{ }}`, `{% %}`, `{# #}`).
+- Compiled output must keep Jinja2 tokens intact (`{{ }}`, `{% %}`, `{# #}`); the Django output syntax is a
+  translation of that output (`src/shared/django.js`, applied by `toSyntax` in `src/engine/pipeline.js`).
 - Editor state: the template source texts (`mjml`, `yml`, `data`) are the single source of truth; visual
   edits rewrite them.
 - `editor/src/components` holds store-agnostic UI; `editor/src/views` holds store-connected panels;

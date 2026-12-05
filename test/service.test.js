@@ -9,7 +9,7 @@ import { loadServiceConfig } from '../src/service/config.js'
 import { createApp } from '../src/service/app.js'
 import { isPrivateAddress, safeFetch } from '../src/service/netguard.js'
 import { encrypt, decrypt } from '../src/service/crypto.js'
-import { listEngines, setPdfSandbox } from '../src/engine/pdf.js'
+import { listEngines, setPdfSandbox, closePdfBrowser } from '../src/engine/pdf.js'
 
 const SECRET = 'test-secret-0123456789-0123456789-abcdef'
 
@@ -447,7 +447,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
   })
 })
 
-after(() => setPdfSandbox(false))
+after(async () => { setPdfSandbox(false); await closePdfBrowser() })
 
 test('service: project mode serves one deployed project (read-only, env API keys, admins, snapshot versions)', { timeout: 60000 }, async () => {
   const { execFileSync } = await import('node:child_process')

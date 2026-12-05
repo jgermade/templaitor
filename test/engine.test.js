@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -12,7 +12,7 @@ import { loadProject, readTemplate, createTemplate, listTemplates, listComponent
 import { compileProject, previewDraft, compileSource, renderDraftAttachments } from '../src/engine/pipeline.js'
 import { normalizeAttachments } from '../src/shared/attachments.js'
 import { renderAttachment, attachmentData } from '../src/engine/attachments.js'
-import { listEngines } from '../src/engine/pdf.js'
+import { listEngines, closePdfBrowser } from '../src/engine/pdf.js'
 import { findImportCalls, parseImportCall, formatImportCall, applyParams } from '../src/shared/imports.js'
 import { accessibilityReport, contrast, parseColor } from '../src/engine/a11y.js'
 import { pdfOptions, contentWidthPx, marginBoxContent } from '../src/engine/pdf.js'
@@ -20,6 +20,9 @@ import { setHeadingLevel, headingLevel, rewrap } from '../src/shared/semantics.j
 import YAML from 'yaml'
 
 const DEMO = path.resolve(import.meta.dirname, '../examples/demo')
+
+// PDF tests (and the library ones) open a shared Chromium: closed once at the end, or the run never exits
+after(() => closePdfBrowser())
 
 test('parser: round-trip keeps commands, Jinja2 and content', () => {
   const src = `<mj-section padding="0">
@@ -745,4 +748,61 @@ test('data contract: the demo data is also checked for what attached documents w
   const data = t.data.replace(/customer: \{[^}]*\},\n/, '')
   const r = await previewDraft(project, { ...t, data, langKey: 'en' })
   assert.deepEqual(r.warnings, ['Demo data → attachment documents/invoice (context: invoice): customer: is required'])
+})
+
+test('PDF: the a11y-pdf engine — arguments, sandbox root and its report as warnings (stand-in binary)', async (t) => {
+  const { renderDraftPdf } = await import('../src/engine/pipeline.js')
+  const { resetEngineCache, setPdfSandbox, a11yPdfNotes } = await import('../src/engine/pdf.js')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-fake-a11y-render-'))
+  const bin = path.join(dir, 'a11y-pdf')
+  const argsFile = path.join(dir, 'args.txt')
+  const report = {
+    written: true, pdf_ua: false, pages: 1, bytes: 9,
+    issues: [{ rule: 'ua1-7.3-1', severity: 'error', message: 'image without alternative text' }],
+    missing_glyphs: '', unloaded_stylesheets: ['https://fonts.example/a.css', 'https://fonts.example/a.css'],
+    unloaded_images: [], unloaded_fonts: [],
+  }
+  // `render --help` mentions --root (0.1.0); `render <in> --output <out> …` writes a PDF and prints the report
+  fs.writeFileSync(bin, '#!/bin/sh\nif [ "$2" = "--help" ]; then echo "  --root <dir>"; exit 0; fi\n' +
+    `printf '%s\\n' "$@" > '${argsFile}'\nout=""; prev=""\nfor a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done\n` +
+    `printf '%%PDF-1.7\\n' > "$out"\ncat <<'JSON'\n${JSON.stringify(report)}\nJSON\nexit 1\n`)
+  fs.chmodSync(bin, 0o755)
+  const prev = process.env.TEMPLAITOR_A11Y_PDF
+  process.env.TEMPLAITOR_A11Y_PDF = bin
+  resetEngineCache()
+  t.after(() => {
+    if (prev == null) delete process.env.TEMPLAITOR_A11Y_PDF; else process.env.TEMPLAITOR_A11Y_PDF = prev
+    setPdfSandbox(false)
+    resetEngineCache()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const project = loadProject(DEMO)
+  const tpl = readTemplate(project, 'documents/invoice')
+
+  const { pdf, engine, result } = await renderDraftPdf(project, { ...tpl, langKey: 'en' }, { engine: 'a11y-pdf' })
+  assert.equal(engine, 'a11y-pdf')
+  assert.ok(pdf.toString('latin1').startsWith('%PDF'))
+  let args = fs.readFileSync(argsFile, 'utf8').trim().split('\n')
+  assert.equal(args[0], 'render')
+  for (const a of ['--output', '--allow-inaccessible', '--base']) assert.ok(args.includes(a), a)
+  assert.deepEqual(args.slice(args.indexOf('--format'), args.indexOf('--format') + 2), ['--format', 'json'])
+  assert.ok(!args.includes('--root'), 'no root outside the hosted service')
+  // the report joins the warnings, each URL once
+  const notes = result.warnings.filter(w => w.startsWith('a11y-pdf'))
+  assert.deepEqual(notes, [
+    'a11y-pdf error (ua1-7.3-1): image without alternative text',
+    'a11y-pdf: style sheet not loaded: https://fonts.example/a.css',
+  ])
+
+  // hosted service: loads are confined to the static directory
+  setPdfSandbox(true)
+  await renderDraftPdf(project, { ...tpl, langKey: 'en' }, { engine: 'a11y-pdf' })
+  args = fs.readFileSync(argsFile, 'utf8').trim().split('\n')
+  assert.ok(args.includes('--root'))
+  assert.equal(args[args.indexOf('--root') + 1], fs.realpathSync(project.staticDir || path.dirname(args[1])))
+
+  assert.deepEqual(a11yPdfNotes({ missing_glyphs: '漢', unloaded_fonts: [{ url: 'f.woff2', reason: 'unsupported' }] }), [
+    'a11y-pdf: characters without a glyph in any font: 漢',
+    'a11y-pdf: font not loaded: f.woff2 (unsupported)',
+  ])
 })
