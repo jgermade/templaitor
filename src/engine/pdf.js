@@ -87,9 +87,10 @@ export function marginBoxContent(text, title = '') {
 }
 
 /** Print CSS injected into the compiled HTML */
-export function printCss(opts, { title = '', mediaRules = '' } = {}) {
+export function printCss(opts, { title = '', mediaRules = '', fontFamily = '' } = {}) {
   const { top, right, bottom, left } = opts.margin
-  const band = 'font: 9px Helvetica, Arial, sans-serif; color: #4b5563;'
+  // header and footer in the document's font (a11y-pdf has no Helvetica or Arial: it would fall back to Noto)
+  const band = `font: 9px ${fontFamily || DEFAULT_BAND_FONT}; color: #4b5563;`
   const boxes = [
     opts.header ? `@top-center { content: ${marginBoxContent(opts.header, title)}; ${band} }` : '',
     opts.footer ? `@bottom-center { content: ${marginBoxContent(opts.footer, title)}; ${band} }` : '',
@@ -105,6 +106,26 @@ export function printCss(opts, { title = '', mediaRules = '' } = {}) {
     // column rules MJML puts in @media screen: on paper they always apply
     mediaRules,
   ].filter(Boolean).join('\n')
+}
+
+const DEFAULT_BAND_FONT = 'Helvetica, Arial, sans-serif'
+
+/**
+ * The font family most used in the body's inline styles (MJML writes `<mj-all font-family>` and each text's
+ * font there), or '' when there is none or it holds anything but family names
+ */
+export function documentFontFamily(html) {
+  const body = html.slice(Math.max(0, html.search(/<body[\s>]/i)))
+  const counts = new Map()
+  for (const m of body.matchAll(/font-family\s*:\s*([^;"<>]+)/gi)) {
+    const family = m[1].replace(/&quot;|&#39;/g, "'").replace(/\s*!important\s*$/i, '').replace(/\s+/g, ' ').trim()
+    if (family) counts.set(family, (counts.get(family) || 0) + 1)
+  }
+  let best = ''
+  let n = 0
+  for (const [family, c] of counts) if (c > n) { best = family; n = c }
+  // family names, quoted names and commas only: it goes into a CSS declaration
+  return /^[\w\s,'-]+$/.test(best) && !/^(inherit|initial|unset|revert)$/i.test(best) ? best : ''
 }
 
 /** Extracts the content of MJML desktop @media blocks (min-width:480px) */
@@ -127,7 +148,7 @@ function desktopMediaRules(html) {
 }
 
 export function injectPrintCss(html, opts, { title = '' } = {}) {
-  const css = printCss(opts, { title, mediaRules: desktopMediaRules(html) })
+  const css = printCss(opts, { title, mediaRules: desktopMediaRules(html), fontFamily: documentFontFamily(html) })
   return html
     .replace('</head>', `<style type="text/css" data-tpl-print>\n${css}\n</style>\n</head>`)
     // the "email" role added by MJML does not apply to a document

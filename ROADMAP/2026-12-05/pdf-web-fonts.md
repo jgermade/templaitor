@@ -29,8 +29,8 @@ letting the PDF engines (or a template) reach the network.
 ## Later
 
 - WOFF/WOFF2 in a11y-pdf (`@font-face` sources from other providers that serve only WOFF2).
-- Margin boxes (header/footer) use `Helvetica, Arial`, which a11y-pdf does not have (Noto): they could inherit
-  the document's font.
+- ~~Margin boxes (header/footer) use `Helvetica, Arial`, which a11y-pdf does not have (Noto)~~: done, they take
+  the font family most used in the document's body.
 
 ## Schedule
 
@@ -42,6 +42,7 @@ gantt
     Download and embed web-font style sheets   :done, w1, 2026-12-05, 1d
     Sandbox hosts from the service config      :done, w2, 2026-12-05, 1d
     Tests and docs                             :done, w3, 2026-12-05, 1d
+    Header and footer in the document font     :done, w5, 2026-12-05, 1d
     section a11y-pdf (later)
     WOFF and WOFF2 fonts                       :w4, after w3, 2d
 ```
