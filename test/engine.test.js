@@ -15,7 +15,7 @@ import { renderAttachment, attachmentData } from '../src/engine/attachments.js'
 import { listEngines, closePdfBrowser, setFontFetch } from '../src/engine/pdf.js'
 import { findImportCalls, parseImportCall, formatImportCall, applyParams } from '../src/shared/imports.js'
 import { accessibilityReport, contrast, parseColor } from '../src/engine/a11y.js'
-import { pdfOptions, contentWidthPx, marginBoxContent } from '../src/engine/pdf.js'
+import { pdfOptions, contentWidthPx, marginBoxContent, documentFontFamily, printCss } from '../src/engine/pdf.js'
 import { setHeadingLevel, headingLevel, rewrap } from '../src/shared/semantics.js'
 import YAML from 'yaml'
 
@@ -273,9 +273,25 @@ test('PDF: page options and print HTML shared by every engine', async () => {
   assert.equal(r.format, 'pdf')
   assert.match(r.html, /@page \{ size: A4 portrait/)
   assert.match(r.html, /@bottom-center \{ content: counter\(page\) " \/ " counter\(pages\)/)
+  // header and footer in the document's font (MJML's <mj-all font-family>), not Helvetica
+  assert.match(r.html, /@bottom-center \{[^}]*font: 9px Inter, Helvetica, Arial, sans-serif;/)
   assert.match(r.html, /\.mj-column-per-50 \{ width:50% !important/, 'desktop columns outside @media')
   assert.match(r.html, /<title>Factura 2026-0042 · Acme<\/title>/)
   assert.doesNotMatch(r.html, /aria-roledescription="email"/)
+})
+
+test('PDF: the margin boxes take the font family most used in the body, if it is only family names', () => {
+  const style = (f) => `<div style="font-family:${f};font-size:13px">x</div>`
+  const page = (body, head = '') => `<html><head>${head}</head><body>${body}</body></html>`
+  assert.equal(documentFontFamily(page(style("'Open Sans', Arial") + style("'Open Sans', Arial") + style('Georgia, serif'),
+    '<style>p { font-family: Head }</style>')), "'Open Sans', Arial", 'the head does not count')
+  assert.equal(documentFontFamily(page(style('Inter , Arial !important'))), 'Inter , Arial')
+  assert.equal(documentFontFamily(page('<p>no styles</p>')), '')
+  assert.equal(documentFontFamily(page(style('inherit'))), '')
+  assert.equal(documentFontFamily(page(style('x} @import url(evil)'))), '', 'nothing but family names reaches the CSS')
+  const o = pdfOptions({ pdf: { footer: '{page}' } })
+  assert.match(printCss(o), /font: 9px Helvetica, Arial, sans-serif;/)
+  assert.match(printCss(o, { fontFamily: 'Inter, sans-serif' }), /font: 9px Inter, sans-serif;/)
 })
 
 test('PDF: every available engine renders; veraPDF confirms PDF/UA-1 for the engines that support it', { timeout: 240000 }, async () => {
