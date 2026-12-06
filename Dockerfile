@@ -14,10 +14,10 @@ RUN npm run build && mkdir -p .templaitor
 
 # ── a11y-pdf: PDF/UA-1 renderer and validator, a static binary from its GitHub release ──
 FROM debian:bookworm-slim AS a11y-pdf
-ARG A11Y_PDF_VERSION=0.1.0
+ARG A11Y_PDF_VERSION=0.1.1
 # SHA-256 of the release archives (pinned: a replaced release asset fails the build)
-ARG A11Y_PDF_SHA256_AMD64=db7811a154dced88a9a32a8dc6a414c2e56144d351f124c2797124dca4429363
-ARG A11Y_PDF_SHA256_ARM64=afa8f96047223a49f8a9d125ce3ec367349dabadb814f842f1cecdd9cf7e2341
+ARG A11Y_PDF_SHA256_AMD64=dd70288f0d30156ce6e39290a474c044f53d200fa6ae6d77a84c8b737cb7e6ed
+ARG A11Y_PDF_SHA256_ARM64=03369ab668a10d7da1302d3c4841703fb4bdfd3b9a852941f03d893624f0b8a2
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
  && case "${TARGETARCH:-amd64}" in \
