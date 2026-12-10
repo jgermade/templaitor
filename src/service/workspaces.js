@@ -1,4 +1,4 @@
-// One templaitor project (+ editor API handler) per organization, cached in memory.
+// One templaitor project (+ editor API handler) per application, cached in memory.
 import { loadProject } from '../engine/project.js'
 import { createHandler } from '../server/server.js'
 import { decrypt } from './crypto.js'
@@ -11,11 +11,11 @@ export function createWorkspaces({ config, repo, storage }) {
   const cache = new Map()
   const loading = new Map()
 
-  /** SMTP of an org in the shape the engine expects (password decrypted) or null */
-  function smtpOf(org) {
-    const s = org.smtp || {}
+  /** SMTP of an app in the shape the engine expects (password decrypted) or null */
+  function smtpOf(app) {
+    const s = app.smtp || {}
     // project mode: the deployment's SMTP (TEMPLAITOR_SMTP_*) unless the project has its own
-    if (!s.host && config.project && org.slug === config.project.slug && config.smtp?.host) {
+    if (!s.host && config.project && app.slug === config.project.slug && config.smtp?.host) {
       return { ...config.smtp, label: 'Send test', web: null }
     }
     if (!s.host) return null
@@ -33,39 +33,39 @@ export function createWorkspaces({ config, repo, storage }) {
 
   return {
     smtpOf,
-    async get(orgId) {
-      if (cache.has(orgId)) {
-        // other instances may have changed the org (SMTP) or its files (db storage)
-        const ws = cache.get(orgId)
-        const org = await repo.orgById(orgId)
-        if (!org) { cache.delete(orgId); return null }
-        ws.org = org
-        ws.project.smtp = smtpOf(org)
-        if (storage.driver === 'db') await storage.projectDir(org)
+    async get(appId) {
+      if (cache.has(appId)) {
+        // other instances may have changed the app (SMTP) or its files (db storage)
+        const ws = cache.get(appId)
+        const app = await repo.appById(appId)
+        if (!app) { cache.delete(appId); return null }
+        ws.app = app
+        ws.project.smtp = smtpOf(app)
+        if (storage.driver === 'db') await storage.projectDir(app)
         return ws
       }
       // concurrent first requests share the same load
-      if (!loading.has(orgId)) {
-        loading.set(orgId, (async () => {
-          const org = await repo.orgById(orgId)
-          if (!org) return null
-          const project = loadProject(await storage.projectDir(org))
-          project.smtp = smtpOf(org) // test sends use the org's SMTP, never the project file's
+      if (!loading.has(appId)) {
+        loading.set(appId, (async () => {
+          const app = await repo.appById(appId)
+          if (!app) return null
+          const project = loadProject(await storage.projectDir(app))
+          project.smtp = smtpOf(app) // test sends use the app's SMTP, never the project file's
           project.fetchImpl = safeFetch // remote attachments: public hosts only
-          // versions: database rows (db storage) or git commits in the org's own folder (fs storage; a mapped
+          // versions: database rows (db storage) or git commits in the app's own folder (fs storage; a mapped
           // folder may live inside a larger checkout, any other folder must be its own repository)
           project.versionStore = storage.driver === 'db'
-            ? dbVersionStore({ repo, orgId: org.id })
-            : storage.isMapped(org)
+            ? dbVersionStore({ repo, appId: app.id })
+            : storage.isMapped(app)
               ? autoVersionStore(project, { committer: { name: config.appName, email: `templaitor@${config.rpId}` } }) // a checkout, or a snapshot without .git
               : gitVersionStore(project, { rootMustBe: project.cwd, committer: { name: config.appName, email: `templaitor@${config.rpId}` } })
-          const ws = { org, project, handler: createHandler(project) }
-          cache.set(orgId, ws)
+          const ws = { app, project, handler: createHandler(project) }
+          cache.set(appId, ws)
           return ws
-        })().finally(() => loading.delete(orgId)))
+        })().finally(() => loading.delete(appId)))
       }
-      return loading.get(orgId)
+      return loading.get(appId)
     },
-    invalidate: (orgId) => cache.delete(orgId),
+    invalidate: (appId) => cache.delete(appId),
   }
 }

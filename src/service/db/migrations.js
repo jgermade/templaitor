@@ -144,6 +144,18 @@ export const MIGRATIONS = [
   `,
   // version of the template a message was sent with (`/v1/send { version }`), JSON { number, rev, short }
   () => 'ALTER TABLE messages ADD COLUMN template_version TEXT',
+  // organizations are called applications (SQLite ≥ 3.25 and Postgres rename columns in place; foreign keys,
+  // indexes and UNIQUE constraints follow the renamed table and columns)
+  () => `
+  ALTER TABLE orgs RENAME TO apps;
+  ALTER TABLE sessions RENAME COLUMN active_org_id TO active_app_id;
+  ALTER TABLE memberships RENAME COLUMN org_id TO app_id;
+  ALTER TABLE invitations RENAME COLUMN org_id TO app_id;
+  ALTER TABLE api_keys RENAME COLUMN org_id TO app_id;
+  ALTER TABLE messages RENAME COLUMN org_id TO app_id;
+  ALTER TABLE files RENAME COLUMN org_id TO app_id;
+  ALTER TABLE versions RENAME COLUMN org_id TO app_id;
+  `,
 ]
 
 /** Applies the pending migrations (each one in a transaction) */

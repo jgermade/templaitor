@@ -32,8 +32,8 @@ export function createAuth({ config, repo, mailer }) {
 
   async function startSession(req, res, user) {
     const token = randomToken()
-    const orgs = await repo.orgsOfUser(user.id)
-    await repo.createSession({ tokenHash: hashToken(config.secret, token), userId: user.id, ttlMs: SESSION_TTL, userAgent: req.headers['user-agent'], activeOrgId: orgs[0]?.id ?? null })
+    const apps = await repo.appsOfUser(user.id)
+    await repo.createSession({ tokenHash: hashToken(config.secret, token), userId: user.id, ttlMs: SESSION_TTL, userAgent: req.headers['user-agent'], activeAppId: apps[0]?.id ?? null })
     await repo.touchLogin(user.id)
     appendCookie(res, serializeCookie(SESSION_COOKIE, token, { ...cookieOpts, maxAge: SESSION_TTL }))
   }

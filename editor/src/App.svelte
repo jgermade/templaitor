@@ -32,8 +32,8 @@
   let vw = $state(typeof innerWidth === 'number' ? innerWidth : 1440)
   $effect(() => { void panels.left; void panels.right; panels.save() })
 
-  // hosted service: sign in and pick an organization first (local mode: straight to the editor)
-  const gated = $derived(session.isService && (!session.user || !session.activeOrg))
+  // hosted service: sign in and pick an application first (local mode: straight to the editor)
+  const gated = $derived(session.isService && (!session.user || !session.activeApp))
   onMount(async () => {
     await session.load()
     if (!gated) store.init().catch((e) => (error = e.message))

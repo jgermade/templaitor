@@ -28,7 +28,7 @@ Usage:
   templaitor versions export [--out file]     Export every version from git to .templaitor/versions.json
                                               (deployments without .git keep their history)
   templaitor serve [--config templaitor.server.yml] [--port 3000]
-                                              Hosted service: users, organizations, editor and send API
+                                              Hosted service: users, applications, editor and send API
                                               (Node ≥ 22.13; see "Hosted service" in the README)
   templaitor version                          Print the version (also --version, -v)
 

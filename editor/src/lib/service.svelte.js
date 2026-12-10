@@ -23,14 +23,14 @@ export const svc = {
 class Session {
   mode = $state('unknown') // unknown · local · service
   user = $state(null)
-  orgs = $state([])
-  activeOrg = $state(null)
+  apps = $state([])
+  activeApp = $state(null)
   appName = $state('templaitor')
   signup = $state('open')
 
   isService = $derived(this.mode === 'service')
-  canEdit = $derived(!this.isService || (['editor', 'admin', 'owner'].includes(this.activeOrg?.role) && !this.activeOrg?.readOnly))
-  isAdmin = $derived(['admin', 'owner'].includes(this.activeOrg?.role))
+  canEdit = $derived(!this.isService || (['editor', 'admin', 'owner'].includes(this.activeApp?.role) && !this.activeApp?.readOnly))
+  isAdmin = $derived(['admin', 'owner'].includes(this.activeApp?.role))
 
   async load() {
     let data = null
@@ -42,14 +42,14 @@ class Session {
     if (data?.mode !== 'service') { this.mode = 'local'; return }
     this.mode = 'service'
     this.user = data.user
-    this.orgs = data.orgs || []
-    this.activeOrg = data.activeOrg || null
+    this.apps = data.apps || []
+    this.activeApp = data.activeApp || null
     this.appName = data.appName || 'templaitor'
     this.signup = data.signup || 'open'
   }
 
-  async switchOrg(id) {
-    await svc.post(`/orgs/${id}/activate`)
+  async switchApp(id) {
+    await svc.post(`/apps/${id}/activate`)
     location.hash = ''
     location.reload()
   }

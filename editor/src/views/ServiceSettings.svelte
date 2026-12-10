@@ -1,21 +1,21 @@
 <script>
   import Checkbox from '../components/Checkbox.svelte'
   import Icon from '../components/Icon.svelte'
-  // Hosted service settings: organization, members, SMTP, API keys, send log and account (passkeys).
+  // Hosted service settings: application, members, SMTP, API keys, send log and account (passkeys).
   import { session, svc } from '../lib/service.svelte.js'
   import { confirmDialog, promptDialog } from '../lib/dialogs.svelte.js'
   import { store } from '../stores/editor.svelte.js'
 
   let { open = $bindable(false) } = $props()
   let dialog = $state()
-  let tab = $state('org')
+  let tab = $state('app')
   let error = $state('')
   let busy = $state(false)
 
-  const org = $derived(session.activeOrg)
-  const base = $derived(`/orgs/${org?.id}`)
+  const app = $derived(session.activeApp)
+  const base = $derived(`/apps/${app?.id}`)
   const TABS = $derived([
-    ['org', 'Organization'],
+    ['app', 'Application'],
     ['members', 'Members'],
     ...(session.isAdmin ? [['smtp', 'SMTP'], ['keys', 'API keys']] : []),
     ['log', 'Send log'],
@@ -30,7 +30,7 @@
   let log = $state([])
   let logDetail = $state(null)
   let passkeys = $state([])
-  let orgName = $state('')
+  let applicationName = $state('')
   let userName = $state('')
   let inviteEmail = $state('')
   let inviteRole = $state('editor')
@@ -50,7 +50,7 @@
     newKey = null
     logDetail = null
     return run(async () => {
-      if (t === 'org') orgName = org.name
+      if (t === 'app') applicationName = app.name
       if (t === 'members') members = await svc.get(`${base}/members`)
       if (t === 'smtp') { smtp = await svc.get(`${base}/smtp`); smtpPassword = '' }
       if (t === 'keys') keys = await svc.get(`${base}/keys`)
@@ -59,9 +59,9 @@
     })
   }
 
-  const saveOrg = () => run(async () => { await svc.patch(base, { name: orgName }); store.notify('Organization renamed', 'success'); session.activeOrg = { ...org, name: orgName } })
-  const deleteOrg = () => run(async () => {
-    const slug = await promptDialog({ title: `Delete ${org.name}`, message: 'This deletes its templates, members, API keys and send log.', label: `Type ${org.slug} to confirm`, okLabel: 'Delete' })
+  const saveApp = () => run(async () => { await svc.patch(base, { name: applicationName }); store.notify('Application renamed', 'success'); session.activeApp = { ...app, name: applicationName } })
+  const deleteApp = () => run(async () => {
+    const slug = await promptDialog({ title: `Delete ${app.name}`, message: 'This deletes its templates, members, API keys and send log.', label: `Type ${app.slug} to confirm`, okLabel: 'Delete' })
     if (slug == null) return
     await svc.del(base, { confirm: slug })
     location.hash = ''
@@ -80,7 +80,7 @@
   const setRole = (m, role) => run(async () => { await svc.patch(`${base}/members/${m.id}`, { role }); members = await svc.get(`${base}/members`) })
   const removeMember = (m) => run(async () => {
     const self = m.id === session.user.id
-    if (!(await confirmDialog({ title: self ? 'Leave organization' : 'Remove member', message: self ? `You will lose access to ${org.name}.` : m.email, okLabel: self ? 'Leave' : 'Remove', danger: true }))) return
+    if (!(await confirmDialog({ title: self ? 'Leave application' : 'Remove member', message: self ? `You will lose access to ${app.name}.` : m.email, okLabel: self ? 'Leave' : 'Remove', danger: true }))) return
     await svc.del(`${base}/members/${m.id}`)
     if (self) { location.hash = ''; location.reload() } else members = await svc.get(`${base}/members`)
   })
@@ -153,7 +153,7 @@
 
 <dialog bind:this={dialog} class="settings" aria-labelledby="settings-title" oncancel={(e) => { e.preventDefault(); open = false }}>
   <div class="dhead">
-    <h2 id="settings-title">{org?.name} <span class="muted role">· {org?.role}</span></h2>
+    <h2 id="settings-title">{app?.name} <span class="muted role">· {app?.role}</span></h2>
     <button class="ghost" aria-label="Close settings" onclick={() => (open = false)}><Icon name="x" size={16} /></button>
   </div>
   <div class="body">
@@ -165,29 +165,29 @@
     <section aria-live="polite">
       {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-      {#if tab === 'org'}
-        <h3>Organization</h3>
+      {#if tab === 'app'}
+        <h3>Application</h3>
         <label class="field"><span>Name</span>
-          <div class="row"><input bind:value={orgName} disabled={!session.isAdmin} /><button onclick={saveOrg} disabled={!session.isAdmin || busy || !orgName.trim()}>Save</button></div>
+          <div class="row"><input bind:value={applicationName} disabled={!session.isAdmin} /><button onclick={saveApp} disabled={!session.isAdmin || busy || !applicationName.trim()}>Save</button></div>
         </label>
-        <p class="muted">Slug <code>{org.slug}</code> · templates stored in <b>{org.storage === 'db' ? 'the database' : org.mapped ? 'a mapped folder' : 'a folder'}</b>.</p>
-        <h3>Your organizations</h3>
+        <p class="muted">Slug <code>{app.slug}</code> · templates stored in <b>{app.storage === 'db' ? 'the database' : app.mapped ? 'a mapped folder' : 'a folder'}</b>.</p>
+        <h3>Your applications</h3>
         <ul class="list">
-          {#each session.orgs as o}
+          {#each session.apps as o}
             <li><span>{o.name} <span class="muted">· {o.role}</span></span>
-              {#if o.id === org.id}<span class="muted">current</span>{:else}<button onclick={() => session.switchOrg(o.id)}>Switch</button>{/if}
+              {#if o.id === app.id}<span class="muted">current</span>{:else}<button onclick={() => session.switchApp(o.id)}>Switch</button>{/if}
             </li>
           {/each}
         </ul>
         <button onclick={() => run(async () => {
-          const name = await promptDialog({ title: 'New organization', label: 'Name', okLabel: 'Create' })
+          const name = await promptDialog({ title: 'New application', label: 'Name', okLabel: 'Create' })
           if (!name) return
-          const o = await svc.post('/orgs', { name })
-          await session.switchOrg(o.id)
-        })}><Icon name="plus" size={13} /> New organization</button>
-        {#if org.role === 'owner'}
+          const o = await svc.post('/apps', { name })
+          await session.switchApp(o.id)
+        })}><Icon name="plus" size={13} /> New application</button>
+        {#if app.role === 'owner'}
           <h3 class="danger-zone">Danger zone</h3>
-          <button class="danger" onclick={deleteOrg}>Delete organization</button>
+          <button class="danger" onclick={deleteApp}>Delete application</button>
         {/if}
 
       {:else if tab === 'members'}
@@ -201,8 +201,8 @@
                 <td>
                   {#if session.isAdmin && m.id !== session.user.id}
                     <select aria-label={`Role of ${m.email}`} value={m.role} onchange={(e) => setRole(m, e.currentTarget.value)}>
-                      {#each ['viewer', 'editor', 'admin', ...(org.role === 'owner' ? ['owner'] : [])] as r}<option value={r}>{r}</option>{/each}
-                      {#if m.role === 'owner' && org.role !== 'owner'}<option value="owner">owner</option>{/if}
+                      {#each ['viewer', 'editor', 'admin', ...(app.role === 'owner' ? ['owner'] : [])] as r}<option value={r}>{r}</option>{/each}
+                      {#if m.role === 'owner' && app.role !== 'owner'}<option value="owner">owner</option>{/if}
                     </select>
                   {:else}{m.role}{/if}
                 </td>
@@ -222,11 +222,11 @@
           <form class="row" onsubmit={invite}>
             <input type="email" required placeholder="email@company.com" aria-label="Email to invite" bind:value={inviteEmail} />
             <select aria-label="Role" bind:value={inviteRole}>
-              {#each ['viewer', 'editor', 'admin', ...(org.role === 'owner' ? ['owner'] : [])] as r}<option value={r}>{r}</option>{/each}
+              {#each ['viewer', 'editor', 'admin', ...(app.role === 'owner' ? ['owner'] : [])] as r}<option value={r}>{r}</option>{/each}
             </select>
             <button class="primary" disabled={busy}>Invite</button>
           </form>
-          <p class="muted small">They sign in with that email (code or passkey) and join automatically. Roles: <b>viewer</b> reads and previews · <b>editor</b> edits and sends tests · <b>admin</b> manages members, SMTP and API keys · <b>owner</b> can delete the organization.</p>
+          <p class="muted small">They sign in with that email (code or passkey) and join automatically. Roles: <b>viewer</b> reads and previews · <b>editor</b> edits and sends tests · <b>admin</b> manages members, SMTP and API keys · <b>owner</b> can delete the application.</p>
         {/if}
 
       {:else if tab === 'smtp' && smtp}

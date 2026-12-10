@@ -1,17 +1,17 @@
 <script>
   import Checkbox from '../components/Checkbox.svelte'
   import Icon from '../components/Icon.svelte'
-  // Hosted service: sign in (email code or passkey) and first organization.
+  // Hosted service: sign in (email code or passkey) and first application.
   import { session, svc } from '../lib/service.svelte.js'
   import logo from '../../../assets/brand/logo.svg'
 
-  let step = $state(session.user ? 'org' : 'email') // email · code · org
+  let step = $state(session.user ? 'app' : 'email') // email · code · app
   let email = $state('')
   let code = $state('')
   let busy = $state(false)
   let error = $state('')
   let info = $state('')
-  let orgName = $state('')
+  let applicationName = $state('')
   let starter = $state('blank')
   const passkeysSupported = typeof window !== 'undefined' && !!window.PublicKeyCredential
 
@@ -49,10 +49,10 @@
     location.reload()
   })
 
-  const createOrg = (e) => {
+  const createApp = (e) => {
     e.preventDefault()
     run(async () => {
-      await svc.post('/orgs', { name: orgName, starter })
+      await svc.post('/apps', { name: applicationName, starter })
       location.reload()
     })
   }
@@ -87,18 +87,18 @@
       </form>
       <button class="ghost wide" onclick={() => { step = 'email'; code = ''; error = '' }}><Icon name="arrow-left" size={14} /> Use another email</button>
     {:else}
-      <h1>Create your organization</h1>
-      <p class="muted">Signed in as {session.user?.email}. Organizations hold templates, members, the SMTP and the API keys.</p>
-      <form onsubmit={createOrg}>
+      <h1>Create your application</h1>
+      <p class="muted">Signed in as {session.user?.email}. Applications hold templates, members, the SMTP and the API keys.</p>
+      <form onsubmit={createApp}>
         <label class="field"><span>Name</span>
-          <input required maxlength="80" bind:value={orgName} placeholder="Acme" />
+          <input required maxlength="80" bind:value={applicationName} placeholder="Acme" />
         </label>
         <fieldset class="field">
           <legend>Start with</legend>
           <Checkbox type="radio" bind:group={starter} value="blank" class="radio">A blank project (one layout and one template)</Checkbox>
           <Checkbox type="radio" bind:group={starter} value="demo" class="radio">The demo project (emails, components and a PDF invoice)</Checkbox>
         </fieldset>
-        <button class="primary wide" disabled={busy}>Create organization</button>
+        <button class="primary wide" disabled={busy}>Create application</button>
       </form>
       <button class="ghost wide" onclick={() => session.logout()}>Sign out</button>
     {/if}

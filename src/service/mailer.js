@@ -39,11 +39,11 @@ export function createMailer(config, { transportFactory, log = console.log } = {
         <p style="margin:0 0 16px;font-size:32px;font-weight:700;letter-spacing:6px;font-family:monospace">${code}</p>
         <p style="margin:0;color:#4b5563">It expires in 10 minutes. If you did not request it, ignore this email.</p>`),
     }),
-    sendInvitation: (to, { orgName, inviter }) => send({
+    sendInvitation: (to, { applicationName, inviter }) => send({
       to,
-      subject: `${inviter} invited you to ${orgName} on ${config.appName}`,
-      text: `${inviter} invited you to the organization "${orgName}".\n\nSign in with this email address to join: ${config.baseUrl}`,
-      html: layout(config, `Invitation to ${esc(orgName)}`, `<p style="margin:0 0 16px">${esc(inviter)} invited you to the organization <b>${esc(orgName)}</b>.</p>
+      subject: `${inviter} invited you to ${applicationName} on ${config.appName}`,
+      text: `${inviter} invited you to the application "${applicationName}".\n\nSign in with this email address to join: ${config.baseUrl}`,
+      html: layout(config, `Invitation to ${esc(applicationName)}`, `<p style="margin:0 0 16px">${esc(inviter)} invited you to the application <b>${esc(applicationName)}</b>.</p>
         <p style="margin:0"><a href="${config.baseUrl}" style="color:#4338ca">Sign in with this email address</a> to join.</p>`),
     }),
   }

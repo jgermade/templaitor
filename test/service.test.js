@@ -1,4 +1,4 @@
-// Hosted service: login, organizations, roles, org-scoped editor API, send API and storage drivers.
+// Hosted service: login, applications, roles, app-scoped editor API, send API and storage drivers.
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { loadServiceConfig } from '../src/service/config.js'
-import { createApp } from '../src/service/app.js'
+import { createService } from '../src/service/app.js'
 import { isPrivateAddress, safeFetch } from '../src/service/netguard.js'
 import { encrypt, decrypt } from '../src/service/crypto.js'
 import { listEngines, setPdfSandbox, closePdfBrowser } from '../src/engine/pdf.js'
@@ -55,12 +55,12 @@ async function startService(overrides = {}, pgAdminUrl = null) {
   await new Promise(r => server.listen(0, '127.0.0.1', r))
   const baseUrl = `http://127.0.0.1:${server.address().port}`
   const config = loadServiceConfig({ cwd: dataDir, env: {}, overrides: { secret: SECRET, dataDir, baseUrl, ...overrides } })
-  const app = await createApp(config, { transportFactory, mailTransportFactory: () => ({ sendMail: async () => ({}) }), log: process.env.DEBUG_SVC ? console.log : null })
-  server.on('request', app.handler)
+  const service = await createService(config, { transportFactory, mailTransportFactory: () => ({ sendMail: async () => ({}) }), log: process.env.DEBUG_SVC ? console.log : null })
+  server.on('request', service.handler)
   return {
-    app, baseUrl, sent, config,
+    service, baseUrl, sent, config,
     failWith: (e) => { failNext = e },
-    async close() { await app.close(); await new Promise(r => server.close(r)); await pgDb?.drop() },
+    async close() { await service.close(); await new Promise(r => server.close(r)); await pgDb?.drop() },
   }
 }
 
@@ -95,7 +95,7 @@ function client(svc) {
     del: (u, b = {}, h) => call('DELETE', u, b, h),
     async login(email) {
       assert.equal((await call('POST', '/auth/code', { email })).status, 200)
-      const mail = svc.app.mailer.outbox.findLast(m => m.to === email)
+      const mail = svc.service.mailer.outbox.findLast(m => m.to === email)
       const code = mail.text.match(/\b(\d{6})\b/)[1]
       const r = await call('POST', '/auth/code/verify', { email, code })
       assert.equal(r.status, 200, JSON.stringify(r.data))
@@ -117,81 +117,81 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     const fifth = await c.post('/auth/code/verify', { email: 'wrong@example.com', code: '000000x' })
     assert.match(fifth.data.error, /request a new one/)
     // even the right code is refused after 5 attempts
-    const code = svc.app.mailer.outbox.findLast(m => m.to === 'wrong@example.com').text.match(/\b(\d{6})\b/)[1]
+    const code = svc.service.mailer.outbox.findLast(m => m.to === 'wrong@example.com').text.match(/\b(\d{6})\b/)[1]
     assert.equal((await c.post('/auth/code/verify', { email: 'wrong@example.com', code })).status, 400)
 
     await c.login('ada@example.com')
     const s = (await c.get('/auth/session')).data
     assert.equal(s.user.email, 'ada@example.com')
-    assert.deepEqual(s.orgs, [])
-    assert.equal((await c.get('/api/templates')).status, 409) // no organization yet
+    assert.deepEqual(s.apps, [])
+    assert.equal((await c.get('/api/templates')).status, 409) // no application yet
     await c.post('/auth/logout')
     assert.equal((await c.get('/auth/session')).data.user, null)
   })
 
-  test(`service (${driver}): organizations, org-scoped editor, roles and CSRF`, async () => {
+  test(`service (${driver}): applications, app-scoped editor, roles and CSRF`, async () => {
     const ada = client(svc)
     await ada.login('ada@example.com')
-    const org = (await ada.post('/orgs', { name: 'Acme Corp', starter: 'demo' })).data
-    assert.equal(org.slug, 'acme-corp')
-    assert.equal(org.role, 'owner')
+    const app = (await ada.post('/apps', { name: 'Acme Corp', starter: 'demo' })).data
+    assert.equal(app.slug, 'acme-corp')
+    assert.equal(app.role, 'owner')
     const tpls = (await ada.get('/api/templates')).data
     assert.ok(tpls.some(t => t.id === 'orders/order-confirmation'))
-    const blank = (await ada.post('/orgs', { name: 'Acme Corp' })).data
+    const blank = (await ada.post('/apps', { name: 'Acme Corp' })).data
     assert.equal(blank.slug, 'acme-corp-2')
     assert.deepEqual((await ada.get('/api/templates')).data.map(t => t.id), ['general/welcome'])
-    await ada.post(`/orgs/${org.id}/activate`)
+    await ada.post(`/apps/${app.id}/activate`)
 
     // cross-site writes are blocked
-    assert.equal((await ada.post('/orgs', { name: 'x' }, { Origin: 'https://evil.example' })).status, 403)
+    assert.equal((await ada.post('/apps', { name: 'x' }, { Origin: 'https://evil.example' })).status, 403)
 
     // invite a viewer: read and preview, no writes
-    const inv = await ada.post(`/orgs/${org.id}/invitations`, { email: 'bob@example.com', role: 'viewer' })
+    const inv = await ada.post(`/apps/${app.id}/invitations`, { email: 'bob@example.com', role: 'viewer' })
     assert.equal(inv.status, 200)
-    assert.match(svc.app.mailer.outbox.findLast(m => m.to === 'bob@example.com').subject, /invited you to Acme Corp/)
+    assert.match(svc.service.mailer.outbox.findLast(m => m.to === 'bob@example.com').subject, /invited you to Acme Corp/)
     const bob = client(svc)
     await bob.login('bob@example.com')
     const bs = (await bob.get('/auth/session')).data
-    assert.equal(bs.activeOrg.slug, 'acme-corp')
-    assert.equal(bs.activeOrg.role, 'viewer')
+    assert.equal(bs.activeApp.slug, 'acme-corp')
+    assert.equal(bs.activeApp.role, 'viewer')
     const tpl = (await bob.get('/api/template?id=orders/order-confirmation')).data
     assert.equal((await bob.post('/api/preview', { ...tpl, lang: 'en', mode: 'preview' })).status, 200)
     assert.equal((await bob.put('/api/template', { ...tpl, mjml: `${tpl.mjml}\n` })).status, 403)
-    assert.equal((await bob.get(`/orgs/${org.id}/keys`)).status, 403)
-    assert.equal((await bob.get(`/orgs/${blank.id}`)).status, 404) // not a member
+    assert.equal((await bob.get(`/apps/${app.id}/keys`)).status, 403)
+    assert.equal((await bob.get(`/apps/${blank.id}`)).status, 404) // not a member
 
     // promote to editor → can write
-    const members = (await ada.get(`/orgs/${org.id}/members`)).data.members
+    const members = (await ada.get(`/apps/${app.id}/members`)).data.members
     const bobId = members.find(m => m.email === 'bob@example.com').id
-    assert.equal((await ada.patch(`/orgs/${org.id}/members/${bobId}`, { role: 'editor' })).status, 200)
+    assert.equal((await ada.patch(`/apps/${app.id}/members/${bobId}`, { role: 'editor' })).status, 200)
     assert.equal((await bob.put('/api/template', { ...tpl, mjml: tpl.mjml.replace('layout:', '# edited\nlayout:') })).status, 200)
     // the last owner cannot leave
     const adaId = members.find(m => m.email === 'ada@example.com').id
-    assert.equal((await ada.del(`/orgs/${org.id}/members/${adaId}`)).status, 409)
+    assert.equal((await ada.del(`/apps/${app.id}/members/${adaId}`)).status, 409)
     // an editor cannot grant roles
-    assert.equal((await bob.patch(`/orgs/${org.id}/members/${adaId}`, { role: 'viewer' })).status, 403)
+    assert.equal((await bob.patch(`/apps/${app.id}/members/${adaId}`, { role: 'viewer' })).status, 403)
   })
 
   test(`service (${driver}): send API — hosted template (with its PDF attachment), raw HTML, idempotency and retries`, { timeout: 120000 }, async () => {
     const ada = client(svc)
     await ada.login('ada@example.com')
-    const org = (await ada.get('/orgs')).data.find(o => o.slug === 'acme-corp')
-    await ada.post(`/orgs/${org.id}/activate`)
+    const app = (await ada.get('/apps')).data.find(o => o.slug === 'acme-corp')
+    await ada.post(`/apps/${app.id}/activate`)
     const noKey = await fetch(`${svc.baseUrl}/v1/send`, { method: 'POST', body: '{}' })
     assert.equal(noKey.status, 401)
 
-    const { key } = (await ada.post(`/orgs/${org.id}/keys`, { name: 'backend' })).data
+    const { key } = (await ada.post(`/apps/${app.id}/keys`, { name: 'backend' })).data
     assert.match(key, /^tpl_[A-Za-z0-9]{8}_/)
     const api = (url, body, headers = {}) => fetch(svc.baseUrl + url, {
       method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...headers },
     }).then(async r => ({ status: r.status, data: await r.json() }))
 
-    // without SMTP the org cannot send
+    // without SMTP the app cannot send
     assert.equal((await api('/v1/send', { to: 'x@example.com', subject: 'a', html: '<p>a</p>' })).status, 409)
-    const smtp = await ada.put(`/orgs/${org.id}/smtp`, { host: 'smtp.acme.test', port: 587, user: 'acme', password: 's3cret', from: 'Acme <no-reply@acme.test>' })
+    const smtp = await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.acme.test', port: 587, user: 'acme', password: 's3cret', from: 'Acme <no-reply@acme.test>' })
     assert.deepEqual(smtp.data, { host: 'smtp.acme.test', port: 587, secure: false, user: 'acme', from: 'Acme <no-reply@acme.test>', hasPassword: true })
-    assert.notEqual((await svc.app.repo.orgById(org.id)).smtp.passEnc, 's3cret') // encrypted at rest
+    assert.notEqual((await svc.service.repo.appById(app.id)).smtp.passEnc, 's3cret') // encrypted at rest
 
     // hosted template in English, with its demo data
     const data = JSON.parse(JSON.stringify((await import('json5')).default.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../examples/demo/templates/orders/order-confirmation/order-confirmation.json5'), 'utf8'))))
@@ -201,7 +201,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal(r.data.subject, 'Order #A-1042 confirmed')
     assert.deepEqual(r.data.attachments, ['invoice-2026-0042.pdf'])
     const pdfEngine = listEngines().some(e => e.available && e.id !== 'prince')
-    await svc.app.sender.tick()
+    await svc.service.sender.tick()
     const done = (await api(`/v1/messages/${r.data.id}`)).data
     if (pdfEngine) {
       assert.equal(done.status, 'sent', done.lastError)
@@ -218,12 +218,12 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.match((await api('/v1/render', { template: 'orders/order-confirmation', lang: 'fr', data })).data.error, /Language not available/)
 
     // data contract: data that does not match is refused (422 with the errors), nothing is queued
-    const before = (await svc.app.repo.messages(org.id)).length
+    const before = (await svc.service.repo.messages(app.id)).length
     const refused = await api('/v1/send', { template: 'orders/order-confirmation', lang: 'en', data: { ...data, items: 'none', first_name: undefined }, to: 'ada@example.com' })
     assert.equal(refused.status, 422)
     assert.match(refused.data.error, /does not match the contract of orders\/order-confirmation/)
     assert.deepEqual(refused.data.details.map(d => [d.path, d.message]), [['first_name', 'is required'], ['items', 'must be a list']])
-    assert.equal((await svc.app.repo.messages(org.id)).length, before)
+    assert.equal((await svc.service.repo.messages(app.id)).length, before)
     // the contract as JSON Schema
     const schema = (await api('/v1/schema?template=orders/order-confirmation')).data
     assert.equal(schema.$schema, 'https://json-schema.org/draft/2020-12/schema')
@@ -239,42 +239,42 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal(first.status, 202)
     assert.equal(again.status, 200)
     assert.equal(again.data.id, first.data.id)
-    await svc.app.sender.tick()
+    await svc.service.sender.tick()
     let m = (await api(`/v1/messages/${first.data.id}`)).data
     assert.equal(m.status, 'queued')
     assert.equal(m.attempts, 1)
     assert.match(m.lastError, /421/)
-    await svc.app.repo.db.run('UPDATE messages SET next_attempt_at = 0 WHERE id = ?', first.data.id)
-    await svc.app.sender.tick()
+    await svc.service.repo.db.run('UPDATE messages SET next_attempt_at = 0 WHERE id = ?', first.data.id)
+    await svc.service.sender.tick()
     m = (await api(`/v1/messages/${first.data.id}`)).data
     assert.equal(m.status, 'sent')
     assert.match(svc.sent.at(-1).text, /Hello BOB|Hello Bob/)
     assert.equal(svc.sent.at(-1).attachments[0].content.toString(), 'hello')
 
-    // `from` must stay in the org's domain; validation errors
+    // `from` must stay in the app's domain; validation errors
     assert.equal((await api('/v1/send', { ...raw, from: 'ceo@other.test' })).status, 400)
     assert.equal((await api('/v1/send', { subject: 'x', html: '<p>x</p>', to: 'not-an-email' })).status, 400)
 
     // the send log is visible to members
-    const log = (await ada.get(`/orgs/${org.id}/messages`)).data
+    const log = (await ada.get(`/apps/${app.id}/messages`)).data
     assert.ok(log.length >= 2)
     // a revoked key stops working
-    const keys = (await ada.get(`/orgs/${org.id}/keys`)).data
-    await ada.del(`/orgs/${org.id}/keys/${keys[0].id}`)
+    const keys = (await ada.get(`/apps/${app.id}/keys`)).data
+    await ada.del(`/apps/${app.id}/keys/${keys[0].id}`)
     assert.equal((await api('/v1/render', raw)).status, 401)
   })
 
   test(`service (${driver}): two instances share the queue without double sends; retention purges old content`, { timeout: 60000 }, async () => {
     const ada = client(svc)
     await ada.login('queue@example.com')
-    const org = (await ada.post('/orgs', { name: 'Queue Org' })).data
-    await ada.put(`/orgs/${org.id}/smtp`, { host: 'smtp.queue.test', from: 'Q <no-reply@queue.test>' })
-    const { key } = (await ada.post(`/orgs/${org.id}/keys`, { name: 'k' })).data
+    const app = (await ada.post('/apps', { name: 'Queue App' })).data
+    await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.queue.test', from: 'Q <no-reply@queue.test>' })
+    const { key } = (await ada.post(`/apps/${app.id}/keys`, { name: 'k' })).data
     // Postgres: a second instance on the same database, with its own SMTP transport
     // (SQLite is single-instance: concurrent drains inside one instance)
     const sentB = []
-    const appB = driver === 'sqlite' ? svc.app : await createApp(svc.config, { log: null, transportFactory: () => ({ sendMail: async (m) => { sentB.push(m); return { messageId: 'b' } } }) })
-    await svc.app.sender.stop() // no automatic drain: both instances drain together below
+    const serviceB = driver === 'sqlite' ? svc.service : await createService(svc.config, { log: null, transportFactory: () => ({ sendMail: async (m) => { sentB.push(m); return { messageId: 'b' } } }) })
+    await svc.service.sender.stop() // no automatic drain: both instances drain together below
     const ids = []
     for (let i = 0; i < 12; i++) {
       const r = await fetch(`${svc.baseUrl}/v1/send`, {
@@ -284,30 +284,30 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
       ids.push((await r.json()).id)
     }
     const before = svc.sent.length
-    svc.app.sender.resume()
-    await Promise.all([svc.app.sender.tick(), appB.sender.tick(), svc.app.sender.tick(), appB.sender.tick()])
+    svc.service.sender.resume()
+    await Promise.all([svc.service.sender.tick(), serviceB.sender.tick(), svc.service.sender.tick(), serviceB.sender.tick()])
     const subjects = [...svc.sent.slice(before), ...sentB].map(m => m.subject).filter(s => s.startsWith('#'))
     assert.equal(subjects.length, 12, 'each message is delivered once')
     assert.equal(new Set(subjects).size, 12)
-    for (const id of ids) assert.equal((await svc.app.repo.message(org.id, id)).status, 'sent')
+    for (const id of ids) assert.equal((await svc.service.repo.message(app.id, id)).status, 'sent')
 
     // retention: content of messages older than retentionDays is purged, metadata stays
-    await svc.app.repo.db.run('UPDATE messages SET created_at = ? WHERE id = ?', Date.now() - 40 * 86400e3, ids[0])
-    const { purged } = await svc.app.maintenance()
+    await svc.service.repo.db.run('UPDATE messages SET created_at = ? WHERE id = ?', Date.now() - 40 * 86400e3, ids[0])
+    const { purged } = await svc.service.maintenance()
     assert.equal(purged, 1)
-    const old = (await ada.get(`/orgs/${org.id}/messages/${ids[0]}`)).data
+    const old = (await ada.get(`/apps/${app.id}/messages/${ids[0]}`)).data
     assert.equal(old.subject, '#0')
     assert.equal(old.html, undefined)
     assert.equal(old.purged, true)
-    if (appB !== svc.app) await appB.close()
+    if (serviceB !== svc.service) await serviceB.close()
   })
 
   test(`service (${driver}): template versions — git commits with fs storage, database rows with db storage`, async () => {
-    // fs storage: the org's folder is a git repository from the start (scaffold commits it)
+    // fs storage: the app's folder is a git repository from the start (scaffold commits it)
     const dave = client(svc)
     await dave.login('dave@example.com')
     await dave.patch('/auth/me', { name: 'Dave' })
-    const org = (await dave.post('/orgs', { name: 'Versioned' })).data
+    const app = (await dave.post('/apps', { name: 'Versioned' })).data
     let list = (await dave.get('/api/versions?id=general/welcome')).data
     assert.equal(list.backend, 'git')
     assert.deepEqual(list.versions.map(v => v.message), ['Initial version'])
@@ -325,7 +325,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal((await dave.post('/api/versions/init', {})).status, 409)
 
     // send API with a pinned version: v1 renders the old text although the files hold v2 (plus an unversioned edit)
-    const { key } = (await dave.post(`/orgs/${org.id}/keys`, { name: 'backend' })).data
+    const { key } = (await dave.post(`/apps/${app.id}/keys`, { name: 'backend' })).data
     const api = (url, body) => fetch(svc.baseUrl + url, {
       method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -349,19 +349,19 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal((await render({ n: 1 })).status, 400)
     const vlist = (await api('/v1/versions?template=general/welcome')).data
     assert.deepEqual(vlist.versions.map(v => [v.number, v.message]), [[2, 'Second'], [1, 'Initial version']])
-    await dave.put(`/orgs/${org.id}/smtp`, { host: 'smtp.versioned.test', from: 'V <no-reply@versioned.test>' })
+    await dave.put(`/apps/${app.id}/smtp`, { host: 'smtp.versioned.test', from: 'V <no-reply@versioned.test>' })
     const sent = await api('/v1/send', { template: 'general/welcome', lang: 'en', version: 'v1', to: 'x@example.com' })
     assert.equal(sent.status, 202, JSON.stringify(sent.data))
     assert.equal(sent.data.version.number, 1)
     assert.equal((await api(`/v1/messages/${sent.data.id}`)).data.version.rev, list.versions[1].rev)
     // viewers list and read versions but cannot save them
-    await dave.post(`/orgs/${org.id}/invitations`, { email: 'erin@example.com', role: 'viewer' })
+    await dave.post(`/apps/${app.id}/invitations`, { email: 'erin@example.com', role: 'viewer' })
     const erin = client(svc)
     await erin.login('erin@example.com')
-    await erin.post(`/orgs/${org.id}/activate`)
+    await erin.post(`/apps/${app.id}/activate`)
     assert.equal((await erin.get('/api/versions?id=general/welcome')).data.versions.length, 2)
     assert.equal((await erin.post('/api/versions', { id: 'general/welcome' })).status, 403)
-    // shareable preview URL of the org's template (members only)
+    // shareable preview URL of the app's template (members only)
     const pv = await erin.get('/preview/general/welcome?lang=en&version=v1')
     assert.equal(pv.status, 200)
     assert.match(String(pv.data), /<base href="\.\.\/\.\.\/">/)
@@ -372,7 +372,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     try {
       const c = client(s)
       await c.login('frank@example.com')
-      await c.post('/orgs', { name: 'Db Versions' })
+      await c.post('/apps', { name: 'Db Versions' })
       list = (await c.get('/api/versions?id=general/welcome')).data
       assert.equal(list.backend, 'db')
       assert.deepEqual(list.versions, [])
@@ -394,8 +394,8 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
       assert.equal((await c.get('/api/version?id=general/welcome&rev=nope')).status, 400)
       assert.equal((await c.post('/api/versions/init', {})).status, 400)
       // pinned version with db storage
-      const org2 = (await c.get('/orgs')).data[0]
-      const { key: k2 } = (await c.post(`/orgs/${org2.id}/keys`, { name: 'b' })).data
+      const app2 = (await c.get('/apps')).data[0]
+      const { key: k2 } = (await c.post(`/apps/${app2.id}/keys`, { name: 'b' })).data
       const r2 = (v) => fetch(`${s.baseUrl}/v1/render`, { method: 'POST', headers: { Authorization: `Bearer ${k2}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ template: 'general/welcome', version: v }) }).then(r => r.json())
       assert.doesNotMatch((await r2('v1')).html, /Edited/)
       assert.match((await r2(2)).html, /Edited/)
@@ -410,36 +410,36 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     try {
       const c = client(s)
       await c.login('carol@example.com')
-      const org = (await c.post('/orgs', { name: 'Db Org' })).data
-      assert.equal(org.storage, 'db')
+      const app = (await c.post('/apps', { name: 'Db App' })).data
+      assert.equal(app.storage, 'db')
       const tpl = (await c.get('/api/template?id=general/welcome')).data
       assert.equal((await c.put('/api/template', { ...tpl, mjml: tpl.mjml.replace('$t(\'body\')', 'Stored in the DB') })).status, 200)
-      const row = await s.app.repo.db.get('SELECT content FROM files WHERE org_id = ? AND path = ?', org.id, 'templates/general/welcome/welcome.mjml')
+      const row = await s.service.repo.db.get('SELECT content FROM files WHERE app_id = ? AND path = ?', app.id, 'templates/general/welcome/welcome.mjml')
       assert.match(Buffer.from(row.content).toString(), /Stored in the DB/)
       // a new instance (empty cache) materializes the project from the database
       fs.rmSync(s.config.storage.cacheDir, { recursive: true, force: true })
-      s.app.workspaces.invalidate(org.id)
-      const s2app = await createApp(s.config, { log: null })
-      const ws = await s2app.workspaces.get(org.id)
+      s.service.workspaces.invalidate(app.id)
+      const s2service = await createService(s.config, { log: null })
+      const ws = await s2service.workspaces.get(app.id)
       assert.match(fs.readFileSync(path.join(ws.project.templatesDir, 'general/welcome/welcome.mjml'), 'utf8'), /Stored in the DB/)
-      await s2app.close()
+      await s2service.close()
 
       if (driver === 'postgres') {
         // two live instances (each with its own cache): what one saves, the other serves
-        const appB = await createApp({ ...s.config, storage: { ...s.config.storage, cacheDir: `${s.config.storage.cacheDir}-b` } }, { log: null })
-        const wsB = await appB.workspaces.get(org.id)
+        const serviceB = await createService({ ...s.config, storage: { ...s.config.storage, cacheDir: `${s.config.storage.cacheDir}-b` } }, { log: null })
+        const wsB = await serviceB.workspaces.get(app.id)
         const fileB = path.join(wsB.project.templatesDir, 'general/welcome/welcome.mjml')
         assert.equal((await c.put('/api/template', { ...tpl, mjml: tpl.mjml.replace('$t(\'body\')', 'Second edit') })).status, 200)
-        await appB.workspaces.get(org.id)
+        await serviceB.workspaces.get(app.id)
         assert.match(fs.readFileSync(fileB, 'utf8'), /Second edit/)
         // B writes (as its editor API would) → A serves it
         fs.writeFileSync(fileB, fs.readFileSync(fileB, 'utf8').replace('Second edit', 'Edited on B'))
-        await appB.storage.sync(wsB.org)
+        await serviceB.storage.sync(wsB.app)
         assert.match((await c.get('/api/template?id=general/welcome')).data.mjml, /Edited on B/)
         // SMTP changed on A is used by B's editor (test sends)
-        await c.put(`/orgs/${org.id}/smtp`, { host: 'smtp.b.test', from: 'X <x@b.test>' })
-        assert.equal((await appB.workspaces.get(org.id)).project.smtp.host, 'smtp.b.test')
-        await appB.close()
+        await c.put(`/apps/${app.id}/smtp`, { host: 'smtp.b.test', from: 'X <x@b.test>' })
+        assert.equal((await serviceB.workspaces.get(app.id)).project.smtp.host, 'smtp.b.test')
+        await serviceB.close()
       }
     } finally {
       await s.close()
@@ -488,25 +488,25 @@ test('service: project mode serves one deployed project (read-only, env API keys
     // sending uses the deployment's SMTP
     const sent = await api('/v1/send', { template: 'customers/email-verification', lang: 'en', data, to: 'ada@example.com', version: 2 })
     assert.equal(sent.status, 202, JSON.stringify(sent.data))
-    await s.app.sender.tick()
+    await s.service.sender.tick()
     assert.equal(s.sent.at(-1).subject, 'Deployed subject')
     assert.equal(s.sent.at(-1).from, 'Deploy <no-reply@deploy.test>')
 
-    // the admin signs in: read-only editor of the project, no new organizations
+    // the admin signs in: read-only editor of the project, no new applications
     const ops = client(s)
     await ops.login('ops@example.com')
     const session = (await ops.get('/auth/session')).data
-    assert.equal(session.activeOrg.slug, 'project')
-    assert.equal(session.activeOrg.role, 'owner')
-    assert.equal(session.activeOrg.readOnly, true)
+    assert.equal(session.activeApp.slug, 'project')
+    assert.equal(session.activeApp.role, 'owner')
+    assert.equal(session.activeApp.readOnly, true)
     const tpl = (await ops.get('/api/template?id=customers/email-verification')).data
     assert.equal((await ops.put('/api/template', tpl)).status, 403)
     assert.equal((await ops.post('/api/preview', { ...tpl, lang: 'en', mode: 'preview' })).status, 200)
     assert.equal((await ops.get('/api/versions?id=customers/email-verification')).data.backend, 'snapshot')
-    assert.equal((await ops.post('/orgs', { name: 'Other' })).status, 403)
+    assert.equal((await ops.post('/apps', { name: 'Other' })).status, 403)
     // signup is by invitation
     await client(s).post('/auth/code', { email: 'stranger@example.com' })
-    assert.equal(s.app.mailer.outbox.some(m => m.to === 'stranger@example.com'), false) // no code is sent
+    assert.equal(s.service.mailer.outbox.some(m => m.to === 'stranger@example.com'), false) // no code is sent
   } finally {
     await s.close()
   }
