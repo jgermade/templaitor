@@ -5,11 +5,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
+import nodeCrypto from 'node:crypto'
 import { loadServiceConfig } from '../src/service/config.js'
 import { createService } from '../src/service/app.js'
 import { isPrivateAddress, safeFetch } from '../src/service/netguard.js'
 import { encrypt, decrypt, hashToken } from '../src/service/crypto.js'
 import { MIGRATIONS } from '../src/service/db/migrations.js'
+import { SignJWT, UnsecuredJWT, exportJWK, exportPKCS8, exportSPKI, generateKeyPair } from 'jose'
 import { listEngines, setPdfSandbox, closePdfBrowser } from '../src/engine/pdf.js'
 
 const SECRET = 'test-secret-0123456789-0123456789-abcdef'
@@ -65,12 +67,20 @@ async function startService(overrides = {}, pgAdminUrl = null) {
       return {}
     },
   })
-  const service = await createService(config, { transportFactory, mailTransportFactory, log: process.env.DEBUG_SVC ? console.log : null })
+  // jwks_uri of API clients: served from this map (tests put JWKS in it); counts the fetches
+  const jwks = new Map()
+  const jwksFetches = []
+  const jwksFetch = async (url) => {
+    jwksFetches.push(url)
+    if (!jwks.has(url)) throw new Error(`no JWKS at ${url}`)
+    return structuredClone(jwks.get(url))
+  }
+  const service = await createService(config, { transportFactory, mailTransportFactory, jwksFetch, jwksRefreshMs: 0, log: process.env.DEBUG_SVC ? console.log : null })
   // self-service: anyone signed in creates applications (the owner-only default is tested on its own)
   if (!await service.setup.needsSetup()) await service.repo.setSetting('appCreation', 'anyone')
   server.on('request', service.handler)
   return {
-    service, baseUrl, sent, mails, config,
+    service, baseUrl, sent, mails, config, jwks, jwksFetches,
     failWith: (e) => { failNext = e },
     async close() { await service.close(); await new Promise(r => server.close(r)); await pgDb?.drop() },
   }
@@ -242,6 +252,134 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal((await ada.post('/instance/owner', { email: 'owner@example.com' })).status, 200)
     assert.equal((await svc.service.repo.owner()).email, 'owner@example.com')
     assert.equal((await ada.get('/instance')).status, 403)
+  })
+
+  test(`service (${driver}): API clients with private_key_jwt — token endpoint, scopes, replay, rotation, revocation`, async () => {
+    const ada = client(svc)
+    await ada.login('ada@example.com')
+    const app = (await ada.post('/apps', { name: 'Jwt Co' })).data
+    await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.jwt.test', from: 'Jwt <no-reply@jwt.test>' })
+    const tokenUrl = `${svc.baseUrl}/oauth/token`
+    const meta = (await fetch(`${svc.baseUrl}/.well-known/oauth-authorization-server`).then(r => r.json()))
+    assert.equal(meta.token_endpoint, tokenUrl)
+    assert.deepEqual(meta.token_endpoint_auth_methods_supported, ['private_key_jwt'])
+    assert.ok(!meta.token_endpoint_auth_signing_alg_values_supported.some(a => a === 'none' || a.startsWith('HS')))
+
+    // register a client with a PEM public key (ES256)
+    const es = await generateKeyPair('ES256', { extractable: true })
+    assert.equal((await ada.post(`/apps/${app.id}/clients`, { name: 'x', keys: [await exportPKCS8(es.privateKey)] })).status, 400, 'private keys are refused')
+    const weak = nodeCrypto.generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey.export({ type: 'spki', format: 'pem' })
+    assert.equal((await ada.post(`/apps/${app.id}/clients`, { name: 'x', keys: [weak] })).status, 400, 'short RSA keys are refused')
+    assert.equal((await ada.post(`/apps/${app.id}/clients`, { name: 'x', keys: [{ kty: 'oct', k: 'c2VjcmV0' }] })).status, 400, 'symmetric keys are refused')
+    assert.equal((await ada.post(`/apps/${app.id}/clients`, { name: 'x', scopes: ['admin'], keys: [await exportSPKI(es.publicKey)] })).status, 400)
+    const created = await ada.post(`/apps/${app.id}/clients`, { name: 'Backend', scopes: ['send', 'read'], keys: [await exportSPKI(es.publicKey)] })
+    assert.equal(created.status, 201, JSON.stringify(created.data))
+    const c = created.data
+    assert.match(c.id, /^tplc_/)
+    assert.deepEqual(c.scopes, ['send', 'read'])
+    assert.equal(c.keys.length, 1)
+    const kid = c.keys[0].kid
+    // admins only
+    const outsider = client(svc)
+    await outsider.login('mallory@example.com')
+    assert.equal((await outsider.get(`/apps/${app.id}/clients`)).status, 404)
+
+    const assertion = (claims = {}, { key = es.privateKey, alg = 'ES256', header = { kid } } = {}) => new SignJWT({ jti: crypto.randomUUID(), ...claims })
+      .setProtectedHeader({ alg, ...header }).setIssuer(claims.iss ?? c.id).setSubject(claims.sub ?? c.id).setAudience(claims.aud ?? tokenUrl)
+      .setIssuedAt().setExpirationTime(claims.exp ?? '2m').sign(key)
+    const token = (form) => fetch(tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form) })
+      .then(async r => ({ status: r.status, data: await r.json(), headers: r.headers }))
+    const grant = (jwt, extra = {}) => token({ grant_type: 'client_credentials', client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer', client_assertion: jwt, ...extra })
+
+    const jwt = await assertion()
+    const t = await grant(jwt)
+    assert.equal(t.status, 200, JSON.stringify(t.data))
+    assert.equal(t.data.token_type, 'Bearer')
+    assert.equal(t.data.expires_in, 900)
+    assert.equal(t.data.scope, 'send read')
+    assert.equal(t.headers.get('cache-control'), 'no-store')
+    const bearer = { Authorization: `Bearer ${t.data.access_token}` }
+    const api = (method, url, body, token = bearer) => fetch(svc.baseUrl + url, { method, headers: { ...token, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })
+      .then(async r => ({ status: r.status, data: await r.json() }))
+    assert.deepEqual((await api('GET', '/v1/templates')).data.map(x => x.id), ['general/welcome'])
+    assert.equal((await api('POST', '/v1/render', { template: 'general/welcome', lang: 'en' })).status, 403, 'no render scope')
+    const sent = await api('POST', '/v1/send', { template: 'general/welcome', lang: 'en', to: 'x@example.com', data: { name: 'X' } })
+    assert.equal(sent.status, 202, JSON.stringify(sent.data))
+    const logged = (await ada.get(`/apps/${app.id}/messages/${sent.data.id}`)).data
+    assert.deepEqual(logged.sentBy, { client: c.id })
+    assert.ok((await ada.get(`/apps/${app.id}/clients/${c.id}`)).data.lastUsedAt)
+
+    // refused assertions: replayed, wrong audience, too long-lived, expired, unsigned, HMAC, unknown key, wrong issuer
+    const refused = async (p, label) => {
+      const r = await grant(await p)
+      assert.equal(r.status, 401, `${label}: ${JSON.stringify(r.data)}`)
+      assert.equal(r.data.error, 'invalid_client', label)
+    }
+    await refused(jwt, 'replayed jti')
+    await refused(assertion({ aud: 'https://elsewhere.example/oauth/token' }), 'wrong aud')
+    await refused(assertion({ exp: '1h' }), 'lives too long')
+    await refused(assertion({ exp: Math.floor(Date.now() / 1000) - 120 }), 'expired')
+    await refused(new UnsecuredJWT({ jti: 'u1' }).setIssuer(c.id).setSubject(c.id).setAudience(tokenUrl).setExpirationTime('2m').encode(), 'alg none')
+    await refused(assertion({}, { key: new TextEncoder().encode('x'.repeat(32)), alg: 'HS256' }), 'HS256')
+    const other = await generateKeyPair('ES256')
+    await refused(assertion({}, { key: other.privateKey }), 'wrong key')
+    await refused(assertion({}, { key: other.privateKey, header: { kid: 'unknown' } }), 'unknown kid')
+    await refused(assertion({ iss: 'tplc_nobody', sub: 'tplc_nobody' }), 'unknown client')
+    await refused(assertion({ sub: 'someone' }), 'sub differs from iss')
+    assert.equal((await grant(await assertion(), { client_id: 'tplc_other' })).status, 401)
+    // scopes: a subset is fine, more is not
+    const narrow = await grant(await assertion(), { scope: 'read' })
+    assert.equal(narrow.data.scope, 'read')
+    assert.equal((await api('POST', '/v1/send', { template: 'general/welcome', lang: 'en', to: 'x@example.com' }, { Authorization: `Bearer ${narrow.data.access_token}` })).status, 403)
+    assert.equal((await grant(await assertion(), { scope: 'send render' })).data.error, 'invalid_scope')
+    assert.equal((await token({ grant_type: 'password', username: 'a' })).data.error, 'unsupported_grant_type')
+    // JSON bodies work too
+    const viaJson = await fetch(tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ grant_type: 'client_credentials', client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer', client_assertion: await assertion() }) })
+    assert.equal(viaJson.status, 200)
+
+    // key rotation: add an RSA key (JWK, PS256), drop the old one
+    const rsa = await generateKeyPair('PS256', { extractable: true })
+    const rsaJwk = { ...await exportJWK(rsa.publicKey), kid: 'rsa-2027' }
+    assert.equal((await ada.post(`/apps/${app.id}/clients/${c.id}/keys`, { key: rsaJwk })).status, 201)
+    assert.equal((await ada.post(`/apps/${app.id}/clients/${c.id}/keys`, { key: rsaJwk })).status, 409, 'same kid twice')
+    let view = (await ada.get(`/apps/${app.id}/clients/${c.id}`)).data
+    assert.deepEqual(view.keys.map(k => k.kid), [kid, 'rsa-2027'])
+    assert.equal((await ada.del(`/apps/${app.id}/clients/${c.id}/keys/${view.keys[0].id}`)).status, 200)
+    await refused(assertion(), 'removed key')
+    assert.equal((await grant(await assertion({}, { key: rsa.privateKey, alg: 'PS256', header: { kid: 'rsa-2027' } }))).status, 200)
+    view = (await ada.get(`/apps/${app.id}/clients/${c.id}`)).data
+    assert.equal((await ada.del(`/apps/${app.id}/clients/${c.id}/keys/${view.keys[0].id}`)).status, 409, 'the last key stays')
+
+    // disabling revokes the issued tokens and refuses new assertions
+    const live = (await grant(await assertion({}, { key: rsa.privateKey, alg: 'PS256', header: { kid: 'rsa-2027' } }))).data.access_token
+    assert.equal((await ada.patch(`/apps/${app.id}/clients/${c.id}`, { enabled: false })).data.enabled, false)
+    assert.equal((await api('GET', '/v1/templates', null, { Authorization: `Bearer ${live}` })).status, 401)
+    await refused(assertion({}, { key: rsa.privateKey, alg: 'PS256', header: { kid: 'rsa-2027' } }), 'disabled client')
+    assert.equal((await ada.patch(`/apps/${app.id}/clients/${c.id}`, { enabled: true })).data.enabled, true)
+    assert.equal((await grant(await assertion({}, { key: rsa.privateKey, alg: 'PS256', header: { kid: 'rsa-2027' } }))).status, 200)
+
+    // jwks_uri: fetched once and cached; an unknown kid refetches it (rotation at the client's side)
+    const ed1 = await generateKeyPair('EdDSA', { extractable: true })
+    const uri = `https://keys.example.test/${app.id}/jwks.json`
+    svc.jwks.set(uri, { keys: [{ ...await exportJWK(ed1.publicKey), kid: 'ed-1', use: 'sig' }] })
+    assert.equal((await ada.post(`/apps/${app.id}/clients`, { name: 'Remote', jwksUri: 'http://keys.example.test/jwks.json' })).status, 400, 'https only')
+    const remote = (await ada.post(`/apps/${app.id}/clients`, { name: 'Remote', scopes: 'render', jwksUri: uri })).data
+    assert.equal(remote.jwksUri, uri)
+    const remoteAssertion = (key, kid) => assertion({ iss: remote.id, sub: remote.id }, { key, alg: 'EdDSA', header: { kid } })
+    const fetchesBefore = svc.jwksFetches.filter(u => u === uri).length
+    assert.equal((await grant(await remoteAssertion(ed1.privateKey, 'ed-1'))).data.scope, 'render')
+    assert.equal((await grant(await remoteAssertion(ed1.privateKey, 'ed-1'))).status, 200)
+    assert.equal(svc.jwksFetches.filter(u => u === uri).length - fetchesBefore, 1, 'cached')
+    const ed2 = await generateKeyPair('EdDSA', { extractable: true })
+    svc.jwks.set(uri, { keys: [{ ...await exportJWK(ed2.publicKey), kid: 'ed-2' }] })
+    assert.equal((await grant(await remoteAssertion(ed2.privateKey, 'ed-2'))).status, 200, 'rotated at the jwks_uri')
+    await refused(remoteAssertion(ed1.privateKey, 'ed-1'), 'retired remote key')
+    assert.equal((await ada.post(`/apps/${app.id}/clients/${remote.id}/keys`, { key: rsaJwk })).status, 409)
+
+    // deleting the client ends everything
+    assert.equal((await ada.del(`/apps/${app.id}/clients/${c.id}`)).status, 200)
+    assert.equal((await ada.get(`/apps/${app.id}/clients/${c.id}`)).status, 404)
+    assert.deepEqual((await ada.get(`/apps/${app.id}/clients`)).data.map(x => x.name), ['Remote'])
   })
 
   test(`service (${driver}): send API — hosted template (with its PDF attachment), raw HTML, idempotency and retries`, { timeout: 120000 }, async () => {

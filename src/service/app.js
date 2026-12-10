@@ -10,13 +10,14 @@ import { createStorage } from './storage.js'
 import { createWorkspaces } from './workspaces.js'
 import { createSender, messageView } from './sender.js'
 import { encrypt, hashToken, randomToken, safeEqual } from './crypto.js'
-import { httpError, readJson, sendJson } from './http.js'
+import { httpError, readForm, readJson, sendJson } from './http.js'
 import { listTemplates } from '../engine/project.js'
 import { listVersions } from '../engine/versions.js'
 import { templateSchema } from '../engine/message.js'
 import { setPdfSandbox } from '../engine/pdf.js'
 import { createSetup, storedSmtp } from './setup.js'
 import { setupPage } from './setup-page.js'
+import { createOAuth, parseScopes, parsePublicKey, checkJwksUri } from './oauth.js'
 
 const EDITOR_DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist/editor')
 const MIME = {
@@ -28,7 +29,7 @@ const READ_POSTS = new Set(['/api/preview', '/api/pdf', '/api/pdf/validate', '/a
 /** Who may create applications (instance setting `appCreation`) */
 const APP_CREATION = ['owner', 'anyone']
 
-export async function createService(config, { transportFactory, mailTransportFactory, log = console.log, editorDist = EDITOR_DIST } = {}) {
+export async function createService(config, { transportFactory, mailTransportFactory, jwksFetch, jwksRefreshMs, log = console.log, editorDist = EDITOR_DIST } = {}) {
   setPdfSandbox(true, { fontHosts: config.pdf?.fontHosts })
   const db = await openDatabase(config.database)
   const repo = createRepo(db)
@@ -37,6 +38,7 @@ export async function createService(config, { transportFactory, mailTransportFac
   const mailer = createMailer(config, { transportFactory: mailTransportFactory, log, systemSmtp })
   const auth = createAuth({ config, repo, mailer })
   const setup = createSetup({ config, repo, mailer, auth, log })
+  const oauth = createOAuth({ config, repo, log, jwksFetch, jwksRefreshMs })
   const storage = createStorage({ config, repo, log })
   const workspaces = createWorkspaces({ config, repo, storage })
   const sender = createSender({ config, repo, workspaces, transportFactory, log })
@@ -107,18 +109,47 @@ export async function createService(config, { transportFactory, mailTransportFac
     return { host: s.host || '', port: s.port || 587, secure: !!s.secure, user: s.user || '', from: s.from || '', hasPassword: !!s.passEnc }
   }
 
-  async function apiKeyApp(req) {
+  /**
+   * Caller of the send API: an API key (full access) or an access token of an API client (its scopes) →
+   * { app, key, client }. `scope`: what the route needs (send · render · read).
+   */
+  async function apiKeyApp(req, scope) {
     // project mode: keys from the deployment's configuration (TEMPLAITOR_API_KEYS)
     const bearer = String(req.headers.authorization || '').match(/^Bearer\s+(\S+)$/)?.[1]
     if (bearer && config.project?.apiKeys.some(k => safeEqual(k, bearer))) {
-      return { app: await repo.appBySlug(config.project.slug), key: { id: null } }
+      return { app: await repo.appBySlug(config.project.slug), key: { id: null }, client: null }
+    }
+    // access token from POST /oauth/token (private_key_jwt clients)
+    if (bearer?.startsWith('tplat_')) {
+      const t = await oauth.accessToken(bearer)
+      if (!t) throw httpError(401, 'Invalid or expired access token')
+      if (scope && !t.scopes.includes(scope)) throw httpError(403, `This access token lacks the ${scope} scope`)
+      return { app: await repo.appById(t.client.app_id), key: { id: null }, client: t.client }
     }
     const m = String(req.headers.authorization || '').match(/^Bearer\s+(tpl_([A-Za-z0-9]{8})_[A-Za-z0-9_-]+)$/)
-    if (!m) throw httpError(401, 'Missing API key (Authorization: Bearer tpl_…)')
+    if (!m) throw httpError(401, 'Missing API key or access token (Authorization: Bearer …)')
     const key = await repo.apiKeyByPrefix(m[2])
     if (!key || key.key_hash !== hashToken(config.secret, m[1])) throw httpError(401, 'Invalid API key')
     if (!key.last_used_at || Date.now() - key.last_used_at > 60e3) await repo.touchApiKey(key.id)
-    return { app: await repo.appById(key.app_id), key }
+    return { app: await repo.appById(key.app_id), key, client: null }
+  }
+  const clientView = async (c) => ({
+    id: c.id, name: c.name, scopes: c.scopes, jwksUri: c.jwks_uri ?? null, enabled: !c.disabled_at,
+    keys: c.jwks_uri ? [] : (await repo.clientKeys(c.id)).map(k => ({ id: k.id, kid: k.kid, kty: k.jwk.kty, alg: k.jwk.alg ?? null, createdAt: k.created_at })),
+    createdAt: c.created_at, lastUsedAt: c.last_used_at ?? null,
+  })
+  const clientOf = async (ctx) => {
+    const { app, user } = await appFor(ctx, ctx.params.id, 'admin')
+    const client = await repo.apiClient(ctx.params.cid)
+    if (!client || client.app_id !== app.id) throw httpError(404, 'API client not found')
+    return { app, user, client }
+  }
+  const addKeys = async (clientId, list) => {
+    if (!Array.isArray(list)) throw httpError(400, 'keys is a list of PEM public keys or JWKs')
+    for (const input of list.slice(0, 10)) {
+      const { kid, jwk } = await parsePublicKey(input)
+      if (!await repo.addClientKey(clientId, kid, jwk)) throw httpError(409, `The client already has a key with kid ${kid}`)
+    }
   }
 
   // ── JSON routes ──
@@ -300,6 +331,74 @@ export async function createService(config, { transportFactory, mailTransportFac
       return { ok: true }
     }],
 
+    // API clients (private_key_jwt)
+    ['GET', '/apps/:id/clients', async (ctx) => {
+      const { app } = await appFor(ctx, ctx.params.id, 'admin')
+      return Promise.all((await repo.apiClients(app.id)).map(clientView))
+    }],
+    ['POST', '/apps/:id/clients', async (ctx) => {
+      const { app, user } = await appFor(ctx, ctx.params.id, 'admin')
+      const name = String(ctx.body.name || '').trim().slice(0, 60)
+      if (!name) throw httpError(400, 'The API client needs a name')
+      const jwksUri = checkJwksUri(ctx.body.jwksUri ?? null)
+      const keys = ctx.body.keys ?? []
+      if (!jwksUri && !keys.length) throw httpError(400, 'Give the client a public key (keys) or a jwks_uri (jwksUri)')
+      if (jwksUri && keys.length) throw httpError(400, 'Either keys or a jwksUri, not both')
+      const scopes = parseScopes(ctx.body.scopes)
+      for (const k of keys) await parsePublicKey(k) // validate before creating anything
+      const client = await repo.createApiClient({ appId: app.id, name, scopes, jwksUri, createdBy: user.id })
+      await addKeys(client.id, keys)
+      ctx.status = 201
+      return clientView(await repo.apiClient(client.id))
+    }],
+    ['GET', '/apps/:id/clients/:cid', async (ctx) => clientView((await clientOf(ctx)).client)],
+    ['PATCH', '/apps/:id/clients/:cid', async (ctx) => {
+      const { client } = await clientOf(ctx)
+      const b = ctx.body
+      const patch = {}
+      if (b.name !== undefined) {
+        patch.name = String(b.name).trim().slice(0, 60)
+        if (!patch.name) throw httpError(400, 'The API client needs a name')
+      }
+      if (b.scopes !== undefined) patch.scopes = parseScopes(b.scopes, { fallback: [] })
+      if (b.jwksUri !== undefined) {
+        patch.jwksUri = checkJwksUri(b.jwksUri)
+        if (!patch.jwksUri && !(await repo.clientKeys(client.id)).length) throw httpError(400, 'Add a public key before removing the jwks_uri')
+      }
+      if (b.enabled !== undefined) patch.disabled = !b.enabled
+      await repo.updateApiClient(client.id, patch)
+      // narrower access takes effect now: the tokens already issued are revoked
+      if (patch.disabled || patch.scopes || patch.jwksUri !== undefined) await repo.revokeClientTokens(client.id)
+      return clientView(await repo.apiClient(client.id))
+    }],
+    ['DELETE', '/apps/:id/clients/:cid', async (ctx) => {
+      const { app, client } = await clientOf(ctx)
+      await repo.deleteApiClient(app.id, client.id)
+      return { ok: true }
+    }],
+    ['POST', '/apps/:id/clients/:cid/keys', async (ctx) => {
+      const { client } = await clientOf(ctx)
+      if (client.jwks_uri) throw httpError(409, 'This client takes its keys from its jwks_uri')
+      await addKeys(client.id, [ctx.body.key])
+      ctx.status = 201
+      return clientView(client)
+    }],
+    ['DELETE', '/apps/:id/clients/:cid/keys/:kid', async (ctx) => {
+      const { client } = await clientOf(ctx)
+      const keys = await repo.clientKeys(client.id)
+      if (!keys.some(k => k.id === ctx.params.kid)) throw httpError(404, 'Key not found')
+      if (keys.length === 1) throw httpError(409, 'A client needs at least one key: add the new one first')
+      await repo.deleteClientKey(client.id, ctx.params.kid)
+      return clientView(client)
+    }],
+
+    // OAuth 2.0 token endpoint (client credentials with private_key_jwt) and its metadata (RFC 8414)
+    ['GET', '/.well-known/oauth-authorization-server', async () => oauth.metadata()],
+    ['POST', '/oauth/token', async (ctx) => {
+      const { status, body, headers } = await oauth.token(ctx.req, ctx.body)
+      sendJson(ctx.res, body, status, { Pragma: 'no-cache', ...headers })
+    }],
+
     // send log
     ['GET', '/apps/:id/messages', async (ctx) => {
       const { app } = await appFor(ctx, ctx.params.id)
@@ -314,39 +413,39 @@ export async function createService(config, { transportFactory, mailTransportFac
 
     // send API (API keys)
     ['POST', '/v1/send', async (ctx) => {
-      const { app, key } = await apiKeyApp(ctx.req)
-      const { message, replayed, warnings } = await sender.enqueue(app, ctx.body, { apiKeyId: key.id, idempotencyKey: ctx.req.headers['idempotency-key'] })
+      const { app, key, client } = await apiKeyApp(ctx.req, 'send')
+      const { message, replayed, warnings } = await sender.enqueue(app, ctx.body, { apiKeyId: key.id, apiClientId: client?.id ?? null, idempotencyKey: ctx.req.headers['idempotency-key'] })
       ctx.status = replayed ? 200 : 202
       return { ...messageView(message), warnings: warnings?.length ? warnings : undefined }
     }],
     ['POST', '/v1/render', async (ctx) => {
-      const { app } = await apiKeyApp(ctx.req)
+      const { app } = await apiKeyApp(ctx.req, 'render')
       const b = await sender.build(app, { to: 'render@example.com', ...ctx.body })
       return { subject: b.subject, html: b.html, text: b.text, locale: b.locale, version: b.version, attachments: b.attachments?.names ?? b.attachments?.list?.map(a => a.filename) ?? [], warnings: b.warnings }
     }],
     ['GET', '/v1/messages/:mid', async (ctx) => {
-      const { app } = await apiKeyApp(ctx.req)
+      const { app } = await apiKeyApp(ctx.req, 'read')
       const m = await repo.message(app.id, ctx.params.mid)
       if (!m) throw httpError(404, 'Message not found')
       return messageView(m)
     }],
     // versions of a hosted template (to pick one for /v1/send { version })
     ['GET', '/v1/versions', async (ctx) => {
-      const { app } = await apiKeyApp(ctx.req)
+      const { app } = await apiKeyApp(ctx.req, 'read')
       const ws = await workspaces.get(app.id)
       const r = await listVersions(ws.project, ctx.query.get('template'), 'template', { limit: ctx.query.get('limit') })
       return { available: r.available, versions: r.versions.map(v => ({ number: v.number, rev: v.rev, short: v.short, message: v.message, author: v.author, date: v.date })) }
     }],
     // data contract of a hosted template as JSON Schema (what /v1/send expects in `data`)
     ['GET', '/v1/schema', async (ctx) => {
-      const { app } = await apiKeyApp(ctx.req)
+      const { app } = await apiKeyApp(ctx.req, 'read')
       const ws = await workspaces.get(app.id)
       const schema = await templateSchema(ws.project, ctx.query.get('template'), { version: ctx.query.get('version') || undefined })
       if (!schema) throw httpError(404, `${ctx.query.get('template')} declares no data contract (data: in its frontmatter)`)
       return schema
     }],
     ['GET', '/v1/templates', async (ctx) => {
-      const { app } = await apiKeyApp(ctx.req)
+      const { app } = await apiKeyApp(ctx.req, 'read')
       const ws = await workspaces.get(app.id)
       return listTemplates(ws.project).map(t => ({ id: t.id, format: t.format, langs: t.langs }))
     }],
@@ -366,7 +465,8 @@ export async function createService(config, { transportFactory, mailTransportFac
         res.setHeader('Deprecation', 'true')
         res.setHeader('Link', `<${url.pathname}>; rel="successor-version"`)
       }
-      const isApiV1 = url.pathname.startsWith('/v1/')
+      // the send API and the token endpoint take no cookies (bearer tokens, client assertions)
+      const isApiV1 = url.pathname.startsWith('/v1/') || url.pathname === '/oauth/token' || url.pathname.startsWith('/.well-known/')
       // cookie-authenticated writes must come from our own origin (CSRF)
       if (!isApiV1 && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
         const o = req.headers.origin
@@ -398,7 +498,9 @@ export async function createService(config, { transportFactory, mailTransportFac
         const m = url.pathname.match(r.re)
         if (!m) continue
         ctx.params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]))
-        ctx.body = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await readJson(req, isApiV1 ? 40 * 1024 * 1024 : 2 * 1024 * 1024) : {}
+        ctx.body = !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? {}
+          : /^application\/x-www-form-urlencoded/i.test(req.headers['content-type'] || '') ? await readForm(req, 64 * 1024)
+            : await readJson(req, isApiV1 ? 40 * 1024 * 1024 : 2 * 1024 * 1024)
         const out = await r.fn(ctx)
         if (!res.headersSent) sendJson(res, out, ctx.status)
         return
@@ -445,6 +547,7 @@ export async function createService(config, { transportFactory, mailTransportFac
     /** Setup token issued on start (no owner yet) or null: `templaitor serve` prints it */
     setupToken,
     setup,
+    oauth,
     systemSmtp,
     repo,
     mailer,

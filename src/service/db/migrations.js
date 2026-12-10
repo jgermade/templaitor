@@ -173,6 +173,46 @@ export const MIGRATIONS = [
   UPDATE memberships SET role = CASE WHEN role IN ('owner', 'admin') THEN 'admin' ELSE 'member' END;
   UPDATE invitations SET role = CASE WHEN role IN ('owner', 'admin') THEN 'admin' ELSE 'member' END;
   `,
+  // API clients that authenticate with private_key_jwt (RFC 7523): their public keys (or a jwks_uri, whose
+  // JWKS is cached here), the opaque access tokens they get (hashed) and the assertion ids already used
+  (t) => `
+  CREATE TABLE api_clients (
+    id TEXT PRIMARY KEY,
+    app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    scopes TEXT NOT NULL,
+    jwks_uri TEXT,
+    jwks TEXT,
+    jwks_fetched_at ${t.bigint},
+    disabled_at ${t.bigint},
+    created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at ${t.bigint} NOT NULL,
+    last_used_at ${t.bigint}
+  );
+  CREATE INDEX api_clients_app ON api_clients(app_id);
+  CREATE TABLE api_client_keys (
+    id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES api_clients(id) ON DELETE CASCADE,
+    kid TEXT NOT NULL,
+    jwk TEXT NOT NULL,
+    created_at ${t.bigint} NOT NULL,
+    UNIQUE (client_id, kid)
+  );
+  CREATE TABLE oauth_tokens (
+    token_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES api_clients(id) ON DELETE CASCADE,
+    scopes TEXT NOT NULL,
+    expires_at ${t.bigint} NOT NULL,
+    created_at ${t.bigint} NOT NULL
+  );
+  CREATE TABLE jwt_jti (
+    client_id TEXT NOT NULL REFERENCES api_clients(id) ON DELETE CASCADE,
+    jti TEXT NOT NULL,
+    expires_at ${t.bigint} NOT NULL,
+    PRIMARY KEY (client_id, jti)
+  );
+  ALTER TABLE messages ADD COLUMN api_client_id TEXT;
+  `,
 ]
 
 /** Applies the pending migrations (each one in a transaction) */

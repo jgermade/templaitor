@@ -46,6 +46,11 @@ export async function readJson(req, limit) {
   try { return JSON.parse(buf.toString('utf8')) } catch { throw httpError(400, 'Invalid JSON') }
 }
 
+/** An `application/x-www-form-urlencoded` body (the OAuth token endpoint) → plain object */
+export async function readForm(req, limit) {
+  return Object.fromEntries(new URLSearchParams((await readBody(req, limit)).toString('utf8')))
+}
+
 export function sendJson(res, data, status = 200, headers = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers })
   res.end(JSON.stringify(data))

@@ -140,7 +140,7 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
   return {
     build,
     /** Validates, renders and queues a message → message row */
-    async enqueue(app, body, { apiKeyId = null, userId = null, idempotencyKey = null } = {}) {
+    async enqueue(app, body, { apiKeyId = null, apiClientId = null, userId = null, idempotencyKey = null } = {}) {
       if (idempotencyKey) {
         const prev = await repo.messageByIdempotencyKey(app.id, String(idempotencyKey).slice(0, 200))
         if (prev) return { message: prev, replayed: true }
@@ -151,7 +151,7 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
       }
       const b = await build(app, body)
       const message = await repo.enqueue({
-        appId: app.id, apiKeyId, userId, kind: b.kind, template: b.template, templateVersion: b.version, locale: b.locale, recipients: b.recipients,
+        appId: app.id, apiKeyId, apiClientId, userId, kind: b.kind, template: b.template, templateVersion: b.version, locale: b.locale, recipients: b.recipients,
         subject: b.subject, idempotencyKey: idempotencyKey ? String(idempotencyKey).slice(0, 200) : null,
         payload: { from: b.from, headers: b.headers, html: b.html, text: b.text, attachments: b.attachments },
       })
@@ -182,6 +182,7 @@ export function messageView(m) {
     id: m.id, status: m.status, kind: m.kind, template: m.template, version: m.template_version ?? null, locale: m.locale, subject: m.subject,
     to: m.recipients.to, cc: m.recipients.cc, bcc: m.recipients.bcc, attempts: m.attempts,
     attachments: m.payload?.attachments?.names ?? m.payload?.attachments?.list?.map(a => a.filename) ?? [],
+    sentBy: m.api_client_id ? { client: m.api_client_id } : m.api_key_id ? { key: m.api_key_id } : m.user_id ? { user: m.user_id } : null,
     lastError: m.last_error, smtpMessageId: m.smtp_message_id, purged: !!m.payload?.purged,
     createdAt: m.created_at, sentAt: m.sent_at, nextAttemptAt: m.status === 'queued' ? m.next_attempt_at : null,
   }

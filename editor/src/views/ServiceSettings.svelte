@@ -18,7 +18,7 @@
   const TABS = $derived([
     ['app', 'Application'],
     ['members', 'Members'],
-    ...(session.isAdmin ? [['smtp', 'SMTP'], ['keys', 'API keys']] : []),
+    ...(session.isAdmin ? [['smtp', 'SMTP'], ['keys', 'API access']] : []),
     ['log', 'Send log'],
     ...(session.isOwner ? [['instance', 'Instance']] : []),
     ['account', 'Account'],
@@ -45,6 +45,12 @@
   let inviteEmail = $state('')
   let inviteRole = $state('member')
   let instance = $state(null)
+  let clients = $state([])
+  let clientForm = $state(null) // { name, scopes: { send, render, read }, source: 'key' | 'jwks', key, jwksUri }
+  const SOURCE_OPTIONS = [
+    { value: 'key', label: 'Public key', icon: 'key' },
+    { value: 'jwks', label: 'JWKS URL', icon: 'link' },
+  ]
   let newOwner = $state('')
 
   $effect(() => {
@@ -65,7 +71,7 @@
       if (t === 'app') applicationName = app.name
       if (t === 'members') members = await svc.get(`${base}/members`)
       if (t === 'smtp') { smtp = await svc.get(`${base}/smtp`); smtpPassword = '' }
-      if (t === 'keys') keys = await svc.get(`${base}/keys`)
+      if (t === 'keys') { keys = await svc.get(`${base}/keys`); clients = await svc.get(`${base}/clients`); clientForm = null }
       if (t === 'log') log = await svc.get(`${base}/messages?limit=100`)
       if (t === 'instance') instance = await svc.get('/instance')
       if (t === 'account') { passkeys = await svc.get('/auth/passkeys'); userName = session.user.name }
@@ -140,6 +146,27 @@
     if (!(await confirmDialog({ title: 'Revoke API key', message: `${k.name} (tpl_${k.prefix}_…) stops working immediately.`, okLabel: 'Revoke', danger: true }))) return
     await svc.del(`${base}/keys/${k.id}`)
     keys = await svc.get(`${base}/keys`)
+  })
+  const newClient = () => { clientForm = { name: '', scopes: { send: true, render: true, read: true }, source: 'key', key: '', jwksUri: '' } }
+  const createClient = (e) => {
+    e.preventDefault()
+    run(async () => {
+      const f = clientForm
+      const scopes = Object.keys(f.scopes).filter(k => f.scopes[k])
+      const c = await svc.post(`${base}/clients`, { name: f.name, scopes, ...(f.source === 'key' ? { keys: [f.key.trim()] } : { jwksUri: f.jwksUri.trim() }) })
+      clientForm = null
+      clients = await svc.get(`${base}/clients`)
+      store.notify(`API client ${c.name} registered`, 'success')
+    })
+  }
+  const toggleClient = (c) => run(async () => {
+    await svc.patch(`${base}/clients/${c.id}`, { enabled: !c.enabled })
+    clients = await svc.get(`${base}/clients`)
+  })
+  const deleteClient = (c) => run(async () => {
+    if (!(await confirmDialog({ title: 'Delete API client', message: `${c.name} (${c.id}) can no longer get access tokens; the ones it holds stop working.`, okLabel: 'Delete', danger: true }))) return
+    await svc.del(`${base}/clients/${c.id}`)
+    clients = await svc.get(`${base}/clients`)
   })
   const copy = (text) => navigator.clipboard?.writeText(text).then(() => store.notify('Copied', 'success'))
 
@@ -292,6 +319,53 @@
         <button onclick={createKey} disabled={busy}><Icon name="plus" size={13} /> New API key</button>
         <p class="muted small"><code>POST /v1/send</code> with <code>template</code> + <code>data</code> (hosted) or <code>subject</code> + <code>html</code> (raw) · <code>POST /v1/render</code> · <code>GET /v1/messages/:id</code> · <code>GET /v1/templates</code>.</p>
 
+        <h3>API clients <span class="muted small">(private_key_jwt)</span></h3>
+        <p class="muted small">Clients sign a short JWT with their private key and exchange it at <code>/oauth/token</code> for a 15-minute access token. Only the public key is stored here.</p>
+        <table>
+          <thead><tr><th scope="col">Name</th><th scope="col">Client ID</th><th scope="col">Scopes</th><th scope="col">Last used</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+          <tbody>
+            {#each clients as c}
+              <tr class:revoked={!c.enabled}>
+                <td>{c.name}{c.enabled ? '' : ' (disabled)'}</td>
+                <td><button class="ghost mono" title="Copy the client ID" onclick={() => copy(c.id)}>{c.id}</button></td>
+                <td>{c.scopes.join(' ')}</td>
+                <td>{when(c.lastUsedAt)}</td>
+                <td class="row">
+                  <button class="ghost" onclick={() => toggleClient(c)} disabled={busy}>{c.enabled ? 'Disable' : 'Enable'}</button>
+                  <button class="ghost danger" onclick={() => deleteClient(c)} disabled={busy}>Delete</button>
+                </td>
+              </tr>
+            {:else}<tr><td colspan="5" class="muted">No API clients</td></tr>{/each}
+          </tbody>
+        </table>
+        {#if clientForm}
+          <form class="client-form" onsubmit={createClient}>
+            <label class="field"><span>Name</span><input required maxlength="60" placeholder="billing backend" bind:value={clientForm.name} /></label>
+            <fieldset class="field">
+              <legend>Scopes</legend>
+              <div class="row">
+                <Checkbox bind:checked={clientForm.scopes.send}>send</Checkbox>
+                <Checkbox bind:checked={clientForm.scopes.render}>render</Checkbox>
+                <Checkbox bind:checked={clientForm.scopes.read}>read</Checkbox>
+              </div>
+            </fieldset>
+            <Choice label="Where its public key comes from" size="sm" bind:value={clientForm.source} options={SOURCE_OPTIONS} />
+            {#if clientForm.source === 'key'}
+              <label class="field"><span>Public key (PEM or JWK: RSA ≥ 2048, EC P-256 or Ed25519)</span>
+                <textarea required rows="5" class="mono" placeholder="-----BEGIN PUBLIC KEY-----" bind:value={clientForm.key}></textarea>
+              </label>
+            {:else}
+              <label class="field"><span>JWKS URL (https)</span><input type="url" required placeholder="https://example.com/.well-known/jwks.json" bind:value={clientForm.jwksUri} /></label>
+            {/if}
+            <div class="row">
+              <button class="primary" disabled={busy || !Object.values(clientForm.scopes).some(Boolean)}>Register client</button>
+              <button type="button" class="ghost" onclick={() => (clientForm = null)}>Cancel</button>
+            </div>
+          </form>
+        {:else}
+          <button onclick={newClient} disabled={busy}><Icon name="plus" size={13} /> New API client</button>
+        {/if}
+
       {:else if tab === 'log'}
         <h3>Send log <button class="ghost small" onclick={() => load('log')} aria-label="Refresh the send log" title="Refresh"><Icon name="refresh" size={13} /></button></h3>
         {#if logDetail}
@@ -376,6 +450,9 @@
   section { padding: 4px 20px 20px; overflow: auto; }
   h3 { font-size: 13px; margin: 16px 0 8px; display: flex; align-items: center; gap: 6px; }
   .row { display: flex; gap: 6px; align-items: center; }
+  .client-form { display: grid; gap: 8px; margin: 8px 0; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); }
+  .client-form fieldset { border: 0; padding: 0; margin: 0; }
+  .client-form textarea { width: 100%; font-size: 12px; }
   .row input { flex: 1; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
   .span2 { grid-column: 1 / -1; }

@@ -153,6 +153,8 @@
         <li><a href="#members">Members and invitations</a></li>
         <li><a href="#smtp">SMTP</a></li>
         <li><a href="#keys">API keys</a></li>
+        <li><a href="#clients">API clients</a></li>
+        <li><a href="#oauth">Token endpoint (private_key_jwt)</a></li>
         <li><a href="#log">Send log</a></li>
         <li><a href="#get-healthz">Health check</a></li>
       </ul>
@@ -168,7 +170,8 @@
         <div>
           <h3>Send API · <code>/v1</code></h3>
           <p>Hosted service. Render and send a template for one recipient from your backend.
-            <code>Authorization: Bearer tpl_…</code> (an application's API key, or a deployment key in project mode).</p>
+            <code>Authorization: Bearer tpl_…</code> (an application's API key, or a deployment key in project mode), or
+            <code>Bearer tplat_…</code>: an access token of an <a href="#oauth">API client</a> (<code>private_key_jwt</code>).</p>
         </div>
         <div>
           <h3>Editor API · <code>/api</code></h3>
@@ -212,7 +215,10 @@
       <!-- ───────────────────────── Send API ───────────────────────── -->
       <h2 class="group" id="send-api">Send API</h2>
       <p>Base URL: your hosted service, e.g. <code>https://templaitor.example.com</code>. Every request carries
-        <code>Authorization: Bearer tpl_…</code>. The application comes from the key.</p>
+        <code>Authorization: Bearer tpl_…</code> (an API key, full access) or <code>Bearer tplat_…</code> (an access token of an
+        <a href="#oauth">API client</a>, limited to its scopes: <code>send</code> for <code>/v1/send</code>, <code>render</code> for
+        <code>/v1/render</code>, <code>read</code> for messages, templates, schemas and versions; <code>403</code> without it).
+        The application comes from the key or the client.</p>
 
       <h3 id="send-messages">Messages</h3>
 
@@ -262,7 +268,7 @@ HTTP/1.1 202 Accepted
         <p>Delivery status of a message: <code>queued</code> · <code>sending</code> · <code>sent</code> · <code>failed</code>.</p>
 <pre tabindex="0"><code>{ "id": "6f1c…", "status": "sent", "kind": "hosted", "template": "orders/order-confirmation",
   "version": null, "locale": "es-ES", "subject": "…", "to": ["ada@example.com"], "cc": [], "bcc": [],
-  "attempts": 1, "attachments": [], "lastError": null, "smtpMessageId": "&lt;…&gt;", "purged": false,
+  "attempts": 1, "attachments": [], "sentBy": { "key": "…" }, "lastError": null, "smtpMessageId": "&lt;…&gt;", "purged": false,
   "createdAt": 1764000000000, "sentAt": 1764000001200, "nextAttemptAt": null }</code></pre>
       </section>
 
@@ -693,6 +699,90 @@ HTTP/1.1 202 Accepted
       <section class="ep" id="delete-apps-id-keys-kid" data-route="DELETE /apps/:id/keys/:kid">
         <h4><span class="m delete">DELETE</span> <code>/apps/:id/keys/:kid</code> <span class="auth">admin</span></h4>
         <p>Revokes a key.</p>
+      </section>
+
+      <h3 id="clients">API clients</h3>
+      <p>API clients authenticate with <code>private_key_jwt</code> instead of a shared secret: templaitor stores only their
+        <strong>public</strong> keys. A client view is
+        <code>{ id, name, scopes, jwksUri, enabled, keys: [{ id, kid, kty, alg, createdAt }], createdAt, lastUsedAt }</code>;
+        <code>id</code> is the <code>client_id</code> (<code>tplc_…</code>). Keys are PEM public keys (<code>-----BEGIN PUBLIC KEY-----</code>)
+        or JWKs: RSA of 2048 bits or more (RS256, PS256), EC P-256 (ES256) or Ed25519 (EdDSA). Private and symmetric keys are refused.</p>
+      <section class="ep" id="get-apps-id-clients" data-route="GET /apps/:id/clients">
+        <h4><span class="m get">GET</span> <code>/apps/:id/clients</code> <span class="auth">admin</span></h4>
+        <p>The application's API clients.</p>
+      </section>
+
+      <section class="ep" id="post-apps-id-clients" data-route="POST /apps/:id/clients">
+        <h4><span class="m post">POST</span> <code>/apps/:id/clients</code> <span class="auth">admin</span></h4>
+        <p>Registers a client: <code>{ name, scopes?, keys?: [pem | jwk], jwksUri? }</code> → <code>201</code> with the client.
+          <code>scopes</code>: <code>send</code>, <code>render</code>, <code>read</code> (all by default). Either <code>keys</code> or an
+          <code>https</code> <code>jwksUri</code> (fetched through the SSRF guard, cached, and fetched again when an assertion names an
+          unknown <code>kid</code>, at most once a minute).</p>
+<pre tabindex="0"><code>curl https://templaitor.example.com/apps/APP_ID/clients \
+  -b "tpl_session=…" -H "Origin: https://templaitor.example.com" -H "Content-Type: application/json" \
+  -d '{"name": "billing backend", "scopes": ["send"], "keys": ["-----BEGIN PUBLIC KEY-----\n…"]}'</code></pre>
+      </section>
+
+      <section class="ep" id="get-apps-id-clients-cid" data-route="GET /apps/:id/clients/:cid">
+        <h4><span class="m get">GET</span> <code>/apps/:id/clients/:cid</code> <span class="auth">admin</span></h4>
+        <p>One client.</p>
+      </section>
+
+      <section class="ep" id="patch-apps-id-clients-cid" data-route="PATCH /apps/:id/clients/:cid">
+        <h4><span class="m patch">PATCH</span> <code>/apps/:id/clients/:cid</code> <span class="auth">admin</span></h4>
+        <p>Changes <code>{ name?, scopes?, jwksUri?, enabled? }</code>. Disabling it, or changing its scopes or <code>jwksUri</code>,
+          revokes the access tokens it holds.</p>
+      </section>
+
+      <section class="ep" id="delete-apps-id-clients-cid" data-route="DELETE /apps/:id/clients/:cid">
+        <h4><span class="m delete">DELETE</span> <code>/apps/:id/clients/:cid</code> <span class="auth">admin</span></h4>
+        <p>Deletes the client, its keys and its access tokens.</p>
+      </section>
+
+      <section class="ep" id="post-apps-id-clients-cid-keys" data-route="POST /apps/:id/clients/:cid/keys">
+        <h4><span class="m post">POST</span> <code>/apps/:id/clients/:cid/keys</code> <span class="auth">admin</span></h4>
+        <p>Adds a public key: <code>{ key }</code> (PEM or JWK; its <code>kid</code>, or the JWK thumbprint). For rotation: add the
+          new key, switch the client to it, then remove the old one. <code>409</code> for a client with a <code>jwksUri</code>.</p>
+      </section>
+
+      <section class="ep" id="delete-apps-id-clients-cid-keys-kid" data-route="DELETE /apps/:id/clients/:cid/keys/:kid">
+        <h4><span class="m delete">DELETE</span> <code>/apps/:id/clients/:cid/keys/:kid</code> <span class="auth">admin</span></h4>
+        <p>Removes a key (by the <code>id</code> of the client view's <code>keys</code>). The last key stays (<code>409</code>).</p>
+      </section>
+
+      <h3 id="oauth">Token endpoint (<code>private_key_jwt</code>)</h3>
+      <p>OAuth 2.0 client credentials with a JWT client assertion (RFC 7523, OpenID Connect Core §9). The client signs an assertion
+        with its private key: header <code>alg</code> (RS256, PS256, ES256 or EdDSA; never <code>none</code> or HMAC) and <code>kid</code>;
+        claims <code>iss</code> = <code>sub</code> = its <code>client_id</code>, <code>aud</code> = the token endpoint URL,
+        <code>exp</code> at most 5 minutes ahead, a unique <code>jti</code> (each assertion works once).</p>
+      <section class="ep" id="post-oauth-token" data-route="POST /oauth/token">
+        <h4><span class="m post">POST</span> <code>/oauth/token</code></h4>
+        <p>Form (<code>application/x-www-form-urlencoded</code>, or JSON): <code>grant_type=client_credentials</code>,
+          <code>client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer</code>, <code>client_assertion</code>, and
+          optionally <code>scope</code> (a subset of the client's). Answers
+          <code>{ access_token, token_type: "Bearer", expires_in: 900, scope }</code>; the token works on <code>/v1/*</code> for 15 minutes.
+          Errors in the RFC 6749 shape: <code>401 invalid_client</code> (any failed check; the server log says which),
+          <code>400 invalid_scope</code>, <code>400 unsupported_grant_type</code>, <code>429 slow_down</code>.</p>
+<pre tabindex="0"><code>// Node, with jose
+import { SignJWT, importPKCS8 } from 'jose'
+const key = await importPKCS8(process.env.TEMPLAITOR_PRIVATE_KEY, 'ES256')
+const assertion = await new SignJWT({ jti: crypto.randomUUID() })
+  .setProtectedHeader({ alg: 'ES256', kid: 'KID' })
+  .setIssuer('tplc_…').setSubject('tplc_…')
+  .setAudience('https://templaitor.example.com/oauth/token')
+  .setIssuedAt().setExpirationTime('2m').sign(key)
+const res = await fetch('https://templaitor.example.com/oauth/token', {
+  method: 'POST',
+  body: new URLSearchParams({ grant_type: 'client_credentials',
+    client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer', client_assertion: assertion }),
+})
+const { access_token } = await res.json() // → Authorization: Bearer tplat_… on /v1/*</code></pre>
+      </section>
+
+      <section class="ep" id="get-well-known-oauth-authorization-server" data-route="GET /.well-known/oauth-authorization-server">
+        <h4><span class="m get">GET</span> <code>/.well-known/oauth-authorization-server</code></h4>
+        <p>Authorization server metadata (RFC 8414): <code>issuer</code>, <code>token_endpoint</code>, the supported grant, auth method,
+          signing algorithms and scopes.</p>
       </section>
 
       <h3 id="log">Send log</h3>

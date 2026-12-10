@@ -1,6 +1,6 @@
 // Data access for the hosted service. All SQL lives here (portable: `?` placeholders, TEXT ids,
 // timestamps in ms) so each database adapter only has to provide get/all/run/exec/tx (async).
-import { randomId } from './crypto.js'
+import { randomId, randomToken } from './crypto.js'
 
 /** Roles inside an application (the instance owner is an implicit admin of every application) */
 export const ROLES = ['member', 'admin']
@@ -54,6 +54,8 @@ export function createRepo(db) {
       await db.run('DELETE FROM sessions WHERE expires_at <= ?', t)
       await db.run('DELETE FROM otp_codes WHERE expires_at <= ?', t - 24 * 3600e3)
       await db.run('DELETE FROM challenges WHERE expires_at <= ?', t)
+      await db.run('DELETE FROM oauth_tokens WHERE expires_at <= ?', t)
+      await db.run('DELETE FROM jwt_jti WHERE expires_at <= ?', t)
     },
 
     // ── One-time codes ──
@@ -154,13 +156,54 @@ export function createRepo(db) {
     touchApiKey: (id) => db.run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', now(), id),
     revokeApiKey: (appId, id) => db.run('UPDATE api_keys SET revoked_at = ? WHERE id = ? AND app_id = ? AND revoked_at IS NULL', now(), id, appId),
 
+    // ── API clients (private_key_jwt) ──
+    async createApiClient({ appId, name, scopes, jwksUri, createdBy }) {
+      const id = `tplc_${randomToken(15).replace(/[^A-Za-z0-9]/g, '').slice(0, 16).padEnd(16, '0')}`
+      await db.run('INSERT INTO api_clients (id, app_id, name, scopes, jwks_uri, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        id, appId, name, scopes.join(' '), jwksUri ?? null, createdBy ?? null, now())
+      return repo.apiClient(id)
+    },
+    apiClient: async (id) => parseClient(await db.get('SELECT * FROM api_clients WHERE id = ?', id)),
+    apiClients: async (appId) => (await db.all('SELECT * FROM api_clients WHERE app_id = ? ORDER BY created_at DESC', appId)).map(parseClient),
+    async updateApiClient(id, { name, scopes, jwksUri, disabled }) {
+      const sets = []
+      const params = []
+      if (name !== undefined) { sets.push('name = ?'); params.push(name) }
+      if (scopes !== undefined) { sets.push('scopes = ?'); params.push(scopes.join(' ')) }
+      if (jwksUri !== undefined) { sets.push('jwks_uri = ?', 'jwks = NULL', 'jwks_fetched_at = NULL'); params.push(jwksUri) }
+      if (disabled !== undefined) { sets.push('disabled_at = ?'); params.push(disabled ? now() : null) }
+      if (sets.length) await db.run(`UPDATE api_clients SET ${sets.join(', ')} WHERE id = ?`, ...params, id)
+    },
+    deleteApiClient: (appId, id) => db.run('DELETE FROM api_clients WHERE id = ? AND app_id = ?', id, appId),
+    touchApiClient: (id) => db.run('UPDATE api_clients SET last_used_at = ? WHERE id = ?', now(), id),
+    cacheJwks: (id, jwks) => db.run('UPDATE api_clients SET jwks = ?, jwks_fetched_at = ? WHERE id = ?', JSON.stringify(jwks), now(), id),
+    clientKeys: async (clientId) => (await db.all('SELECT id, kid, jwk, created_at FROM api_client_keys WHERE client_id = ? ORDER BY created_at', clientId))
+      .map(k => ({ ...numbers(k), jwk: json(k.jwk, {}) })),
+    addClientKey: async (clientId, kid, jwk) => {
+      const id = randomId()
+      const r = await db.run('INSERT INTO api_client_keys (id, client_id, kid, jwk, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (client_id, kid) DO NOTHING',
+        id, clientId, kid, JSON.stringify(jwk), now())
+      return r.changes ? id : null
+    },
+    deleteClientKey: (clientId, id) => db.run('DELETE FROM api_client_keys WHERE id = ? AND client_id = ?', id, clientId),
+    /** Records an assertion id: false when it was already used (replay) */
+    useJti: async (clientId, jti, expiresAt) => (await db.run('INSERT INTO jwt_jti (client_id, jti, expires_at) VALUES (?, ?, ?) ON CONFLICT (client_id, jti) DO NOTHING',
+      clientId, jti, expiresAt)).changes === 1,
+    createAccessToken: ({ tokenHash, clientId, scopes, ttlMs }) => db.run('INSERT INTO oauth_tokens (token_hash, client_id, scopes, expires_at, created_at) VALUES (?, ?, ?, ?, ?)',
+      tokenHash, clientId, scopes.join(' '), now() + ttlMs, now()),
+    accessToken: async (tokenHash) => {
+      const row = await db.get('SELECT * FROM oauth_tokens WHERE token_hash = ? AND expires_at > ?', tokenHash, now())
+      return row ? { ...numbers(row), scopes: row.scopes.split(' ').filter(Boolean) } : null
+    },
+    revokeClientTokens: (clientId) => db.run('DELETE FROM oauth_tokens WHERE client_id = ?', clientId),
+
     // ── Messages (send queue + log) ──
     async enqueue(m) {
       const id = randomId()
       const t = now()
-      await db.run(`INSERT INTO messages (id, app_id, api_key_id, user_id, kind, template, template_version, locale, recipients, subject, payload, status,
-        attempts, next_attempt_at, idempotency_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)`,
-      id, m.appId, m.apiKeyId ?? null, m.userId ?? null, m.kind, m.template ?? null, m.templateVersion ? JSON.stringify(m.templateVersion) : null,
+      await db.run(`INSERT INTO messages (id, app_id, api_key_id, api_client_id, user_id, kind, template, template_version, locale, recipients, subject, payload, status,
+        attempts, next_attempt_at, idempotency_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)`,
+      id, m.appId, m.apiKeyId ?? null, m.apiClientId ?? null, m.userId ?? null, m.kind, m.template ?? null, m.templateVersion ? JSON.stringify(m.templateVersion) : null,
       m.locale ?? null, JSON.stringify(m.recipients),
       m.subject || '', JSON.stringify(m.payload), t, m.idempotencyKey ?? null, t, t)
       return repo.message(m.appId, id)
@@ -234,12 +277,15 @@ export function createRepo(db) {
 export const normEmail = (e) => String(e || '').trim().toLowerCase()
 
 // timestamps and counters as numbers (Postgres BIGINT may come back as strings)
-const NUMERIC = ['created_at', 'expires_at', 'last_seen_at', 'last_login_at', 'used_at', 'last_used_at', 'revoked_at', 'accepted_at',
+const NUMERIC = ['jwks_fetched_at', 'disabled_at', 'created_at', 'expires_at', 'last_seen_at', 'last_login_at', 'used_at', 'last_used_at', 'revoked_at', 'accepted_at',
   'attempts', 'counter', 'next_attempt_at', 'updated_at', 'sent_at']
 function numbers(row) {
   if (!row) return row ?? null
   for (const k of NUMERIC) if (row[k] != null && typeof row[k] !== 'number') row[k] = Number(row[k])
   return row
+}
+function parseClient(c) {
+  return c ? { ...numbers(c), scopes: String(c.scopes || '').split(' ').filter(Boolean), jwks: json(c.jwks, null) } : null
 }
 function parseApp(o) {
   return o ? { ...numbers(o), smtp: json(o.smtp, {}) } : null

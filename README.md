@@ -567,8 +567,13 @@ tools do not change: `templaitor editor`, `make up` and `compile` keep working a
   to `admin` and `editor`/`viewer` to `member`.
 - **Applications** with members and invitations by email; `signup: invite` only lets invited emails in. A new application starts blank or from the demo project.
   Applications were called *organizations* before: `/orgs/*` still answers as a deprecated alias of `/apps/*`.
+- **API access**: API keys (`Bearer tpl_…`, full access) or **API clients with `private_key_jwt`**
+  (RFC 7523): the client keeps its private key and registers only the public one (PEM/JWK, or a `jwks_uri`).
+  It signs a short JWT, exchanges it at `POST /oauth/token` (client credentials) for a 15-minute access token
+  (`Bearer tplat_…`) limited to its scopes (`send`, `render`, `read`). Assertions are single-use (`jti`), `aud`
+  is the token endpoint, `none` and HMAC are refused; discovery at `/.well-known/oauth-authorization-server`.
 - **Editor per application**: the same editor, working on the application's project; an application
-  switcher and the settings (members, SMTP, API keys, send log, account and passkeys) are in the top bar.
+  switcher and the settings (members, SMTP, API keys and clients, send log, account and passkeys) are in the top bar.
 - **Template storage** (configurable): `fs` — a project folder per application (`dataDir/apps/<slug>`; an
   installation from before the rename keeps its `dataDir/orgs`), or
   an existing folder such as a git checkout (`storage.projects`) — or `db` — the files live in the database
