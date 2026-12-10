@@ -18,12 +18,17 @@
 #   --port <n>          docker: host port (default: 3000)
 #   --namespace <ns>    helm: namespace (default: templaitor)
 #   --values <file>     helm: extra values file
+#   --domain <host>     helm: public domain (asked on install when not given): sets config.baseUrl to
+#                       https://<host> and an ingress with TLS for it
+#   --ingress-class <c> helm: ingress class (default: the cluster's default class)
+#   --cluster-issuer <i> helm: cert-manager ClusterIssuer for the certificate (default: none; provide the
+#                       TLS secret templaitor-tls yourself)
 #   --purge             uninstall: also delete data (docker volume / helm PVC and secret)
 #   -y, --yes           do not ask for confirmation
 #   -h, --help          this help
 #
 # Environment: TEMPLAITOR_METHOD, TEMPLAITOR_VERSION, TEMPLAITOR_PREFIX, TEMPLAITOR_PORT, TEMPLAITOR_BASE_URL,
-# TEMPLAITOR_NAMESPACE, TEMPLAITOR_DOWNLOAD_URL (release mirror), TEMPLAITOR_IMAGE, TEMPLAITOR_CHART.
+# TEMPLAITOR_NAMESPACE, TEMPLAITOR_DOMAIN, TEMPLAITOR_INGRESS_CLASS, TEMPLAITOR_CLUSTER_ISSUER, TEMPLAITOR_DOWNLOAD_URL (release mirror), TEMPLAITOR_IMAGE, TEMPLAITOR_CHART.
 #
 # Everything runs inside main() at the end, so a partially downloaded script does nothing.
 
@@ -42,6 +47,9 @@ PREFIX="${TEMPLAITOR_PREFIX:-}"
 PORT="${TEMPLAITOR_PORT:-}"
 NAMESPACE="${TEMPLAITOR_NAMESPACE:-templaitor}"
 VALUES=""
+DOMAIN="${TEMPLAITOR_DOMAIN:-}"
+INGRESS_CLASS="${TEMPLAITOR_INGRESS_CLASS:-}"
+ISSUER="${TEMPLAITOR_CLUSTER_ISSUER:-}"
 PURGE=0
 YES=0
 TMP=""
@@ -325,24 +333,87 @@ hm_run() { # hm_run install|upgrade [extra]
   verb="$1"; shift
   set -- "$verb" "$NAME" "$CHART" -n "$NAMESPACE" --wait --timeout 5m "$@"
   [ -n "$VERSION" ] && set -- "$@" --version "$(strip_v "$VERSION")"
+  if [ -n "$DOMAIN" ]; then
+    [ -f "${TMP:-/nonexistent}/domain-values.yaml" ] || hm_domain_values
+    set -- "$@" --values "$TMP/domain-values.yaml"
+  fi
   [ -n "$VALUES" ] && set -- "$@" --values "$VALUES"
   helm "$@"
+}
+
+# The host of a domain or URL as typed: no scheme, path, port or trailing dot; lower case.
+hm_host() {
+  printf '%s' "$1" | sed -e 's|^[A-Za-z]*://||' -e 's|[/?#].*$||' -e 's|:[0-9]*$||' -e 's|\.$||' | tr 'A-Z' 'a-z'
+}
+
+# Asks for the public domain (unless given, or a values file sets it up). On an update, the
+# current public URL is shown and an empty answer keeps it.
+hm_ask_domain() { # hm_ask_domain [current URL]
+  [ -z "$DOMAIN" ] && [ -z "$VALUES" ] && [ "$YES" = 0 ] && has_tty || return 0
+  say ""
+  say "Public domain for templaitor, e.g. templaitor.example.com. Its DNS must point to the cluster's"
+  if [ -n "${1:-}" ]; then
+    say "ingress controller. Now: $1. Empty: keep it."
+  else
+    say "ingress controller. Empty: reachable only inside the cluster (kubectl port-forward)."
+  fi
+  DOMAIN="$(ask "Domain []:" "")"
+  [ -n "$DOMAIN" ] || return 0
+  [ -n "$INGRESS_CLASS" ] || INGRESS_CLASS="$(ask "Ingress class (empty: the cluster's default) []:" "")"
+  [ -n "$ISSUER" ] || ISSUER="$(ask "cert-manager ClusterIssuer for the certificate (empty: none, you create the secret templaitor-tls) []:" "")"
+}
+
+# Writes the values for $DOMAIN (base URL, ingress, TLS) to $TMP/domain-values.yaml.
+hm_domain_values() {
+  host="$(hm_host "$DOMAIN")"
+  case "$host" in
+    *.*) ;;
+    *) die "Not a domain: $DOMAIN (e.g. templaitor.example.com)" ;;
+  esac
+  printf '%s' "$host" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' \
+    || die "Not a domain: $DOMAIN (e.g. templaitor.example.com)"
+  [ -n "$TMP" ] || TMP="$(mktemp -d)"
+  file="$TMP/domain-values.yaml"
+  {
+    printf 'config:\n  baseUrl: "https://%s"\n' "$host"
+    printf 'ingress:\n  enabled: true\n  className: "%s"\n' "$INGRESS_CLASS"
+    if [ -n "$ISSUER" ]; then printf '  annotations:\n    cert-manager.io/cluster-issuer: "%s"\n' "$ISSUER"
+    else printf '  annotations: {}\n'; fi
+    printf '  hosts:\n    - host: "%s"\n      paths:\n        - path: /\n          pathType: Prefix\n' "$host"
+    printf '  tls:\n    - secretName: templaitor-tls\n      hosts: ["%s"]\n' "$host"
+  } > "$file"
+}
+
+hm_domain_notes() {
+  [ -n "$DOMAIN" ] || return 0
+  host="$(hm_host "$DOMAIN")"
+  say "  URL: https://$host (point its DNS to the ingress controller)"
+  if [ -z "$ISSUER" ]; then
+    say "  TLS: create the secret templaitor-tls in namespace $NAMESPACE, e.g."
+    say "    kubectl -n $NAMESPACE create secret tls templaitor-tls --cert=fullchain.pem --key=privkey.pem"
+  fi
 }
 
 hm_install() {
   hm_need
   if hm_exists; then ok "Helm release $NAME already exists in namespace $NAMESPACE"; say "  Use ${B}update${X} or ${B}reinstall${X}."; return; fi
-  info "Installing $CHART into namespace $NAMESPACE"
+  hm_ask_domain
+  [ -z "$DOMAIN" ] || hm_domain_values
+  info "Installing $CHART into namespace $NAMESPACE${DOMAIN:+ for https://$(hm_host "$DOMAIN")}"
   hm_run install --create-namespace
   ok "Installed. Next steps: helm get notes $NAME -n $NAMESPACE"
+  hm_domain_notes
 }
 
 hm_update() {
   hm_need
   hm_exists || { warn "templaitor is not installed: installing"; hm_install; return; }
-  info "Upgrading $NAME in namespace $NAMESPACE"
+  hm_ask_domain "$(helm get values "$NAME" -n "$NAMESPACE" -a 2>/dev/null | sed -n 's/^  baseUrl: *//p' | tr -d '"' | head -n 1)"
+  [ -z "$DOMAIN" ] || hm_domain_values
+  info "Upgrading $NAME in namespace $NAMESPACE${DOMAIN:+ for https://$(hm_host "$DOMAIN")}"
   hm_run upgrade --reuse-values
   ok "Upgraded ($(helm list -n "$NAMESPACE" -f "^$NAME\$" -o json 2>/dev/null | sed -n 's/.*"app_version":"\([^"]*\)".*/\1/p'))"
+  hm_domain_notes
 }
 
 hm_reinstall() {
@@ -419,6 +490,12 @@ main() {
       --namespace=*) NAMESPACE="${1#*=}" ;;
       --values|-f) VALUES="${2:?--values needs a value}"; shift ;;
       --values=*) VALUES="${1#*=}" ;;
+      --domain) DOMAIN="${2:?--domain needs a value}"; shift ;;
+      --domain=*) DOMAIN="${1#*=}" ;;
+      --ingress-class) INGRESS_CLASS="${2:?--ingress-class needs a value}"; shift ;;
+      --ingress-class=*) INGRESS_CLASS="${1#*=}" ;;
+      --cluster-issuer) ISSUER="${2:?--cluster-issuer needs a value}"; shift ;;
+      --cluster-issuer=*) ISSUER="${1#*=}" ;;
       --purge) PURGE=1 ;;
       -y|--yes) YES=1 ;;
       -h|--help|help) usage; exit 0 ;;
