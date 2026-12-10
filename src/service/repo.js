@@ -112,6 +112,11 @@ export function createRepo(db) {
     appsOfUser: async (userId) => (await db.all(`SELECT a.*, CASE WHEN u.is_owner = 1 THEN 'admin' ELSE m.role END AS role
       FROM users u CROSS JOIN apps a LEFT JOIN memberships m ON m.app_id = a.id AND m.user_id = u.id
       WHERE u.id = ? AND (u.is_owner = 1 OR m.user_id IS NOT NULL) ORDER BY a.name`, userId)).map(parseApp),
+    /** Every user with the number of applications they belong to */
+    allUsers: async () => (await db.all(`SELECT u.id, u.email, u.name, u.is_owner, u.created_at, u.last_login_at,
+      (SELECT COUNT(*) FROM memberships m WHERE m.user_id = u.id) AS apps FROM users u ORDER BY u.email`)).map(u => ({ ...numbers(u), apps: Number(u.apps), is_owner: Number(u.is_owner) })),
+    /** Deletes a user: their memberships, sessions and passkeys go with them */
+    deleteUser: (id) => db.run('DELETE FROM users WHERE id = ? AND is_owner = 0', id),
     allApps: async () => (await db.all(`SELECT a.*, (SELECT COUNT(*) FROM memberships m WHERE m.app_id = a.id) AS members
       FROM apps a ORDER BY a.name`)).map(a => ({ ...parseApp(a), members: Number(a.members) })),
 
@@ -210,11 +215,44 @@ export function createRepo(db) {
     },
     messageByIdempotencyKey: async (appId, key) => parseMessage(await db.get('SELECT * FROM messages WHERE app_id = ? AND idempotency_key = ?', appId, key)),
     message: async (appId, id) => parseMessage(await db.get('SELECT * FROM messages WHERE app_id = ? AND id = ?', appId, id)),
-    async messages(appId, { limit = 50, before = null, status = null } = {}) {
-      const rows = await db.all(`SELECT * FROM messages WHERE app_id = ?${before ? ' AND created_at < ?' : ''}${status ? ' AND status = ?' : ''}
-        ORDER BY created_at DESC LIMIT ?`, ...[appId, before, status].filter(v => v != null), Math.min(Number(limit) || 50, 200))
+    /**
+     * Send history, newest first. Filters: `status`, `template`, `q` (part of a recipient's address),
+     * `since` / `until` (created_at, ms) and `before` (cursor: the created_at of the last row already shown).
+     */
+    async messages(appId, { limit = 50, before = null, status = null, template = null, q = null, since = null, until = null } = {}) {
+      const where = ['app_id = ?']
+      const args = [appId]
+      const add = (sql, v) => { if (v != null && v !== '') { where.push(sql); args.push(v) } }
+      add('created_at < ?', before)
+      add('status = ?', status)
+      add('template = ?', template)
+      add("LOWER(recipients) LIKE ? ESCAPE '\\'", q ? `%${String(q).toLowerCase().replace(/[\\%_]/g, c => `\\${c}`)}%` : null)
+      add('created_at >= ?', since)
+      add('created_at < ?', until)
+      const rows = await db.all(`SELECT * FROM messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`,
+        ...args, Math.min(Number(limit) || 50, 200))
       return rows.map(parseMessage)
     },
+    /** Templates that appear in an application's send history */
+    messageTemplates: async (appId) => (await db.all('SELECT DISTINCT template FROM messages WHERE app_id = ? AND template IS NOT NULL ORDER BY template', appId)).map(r => r.template),
+    /** Sends since `since`: totals per status, per day (`days` buckets of 24 h from `since`) and the latest failures */
+    async messageStats(appId, { since, days }) {
+      const rows = await db.all(`SELECT status, (created_at - ?) / 86400000 AS day, COUNT(*) AS n FROM messages
+        WHERE app_id = ? AND created_at >= ? GROUP BY status, day`, since, appId, since)
+      const totals = { queued: 0, sending: 0, sent: 0, failed: 0 }
+      const perDay = Array.from({ length: days }, (_, i) => ({ day: since + i * 86400e3, queued: 0, sending: 0, sent: 0, failed: 0 }))
+      for (const r of rows) {
+        const n = Number(r.n)
+        totals[r.status] = (totals[r.status] ?? 0) + n
+        const d = perDay[Math.floor(Number(r.day))]
+        if (d) d[r.status] = (d[r.status] ?? 0) + n
+      }
+      const failures = (await db.all("SELECT * FROM messages WHERE app_id = ? AND status = 'failed' AND created_at >= ? ORDER BY created_at DESC LIMIT 5", appId, since)).map(parseMessage)
+      return { totals, perDay, failures }
+    },
+    /** A failed message goes back to the queue with a fresh count of attempts (not when its content was purged) */
+    retryMessage: async (appId, id) => (await db.run(`UPDATE messages SET status = 'queued', attempts = 0, next_attempt_at = ?, updated_at = ?
+      WHERE app_id = ? AND id = ? AND status = 'failed' AND payload <> '{"purged":true}'`, now(), now(), appId, id)).changes,
     countRecentSends: async (appId, since) => count(await db.get('SELECT COUNT(*) AS n FROM messages WHERE app_id = ? AND created_at > ?', appId, since)),
     /** Claims the next due message (queued → sending). Postgres: safe with several instances (SKIP LOCKED) */
     async claimNext() {

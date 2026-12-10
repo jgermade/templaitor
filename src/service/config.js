@@ -32,7 +32,7 @@
 //   apiKeys: [ … ]                               # project mode (or TEMPLAITOR_API_KEYS, comma separated, ≥ 24 chars
 //                                                #   each): API keys for /v1/*, besides those created in the UI
 //   admins: [ ops@example.com ]                  # project mode (or TEMPLAITOR_ADMINS): admins of the project
-//                                                #   (send log, SMTP, API keys); the system `smtp` sends its emails
+//                                                #   (send history, SMTP, API keys); the system `smtp` sends its emails
 //   send:
 //     maxAttempts: 6
 //     rateLimitPerMinute: 120                    # per application (API sends)

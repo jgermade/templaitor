@@ -40,7 +40,7 @@ export function createAuth({ config, repo, mailer }) {
 
   /** Users allowed to sign in: existing users, invited emails, or anyone when signup is open */
   async function canSignIn(email) {
-    return config.signup === 'open' || !!(await repo.userByEmail(email)) || (await repo.pendingInvitationsFor(email)).length > 0
+    return await signupPolicy(config, repo) === 'open' || !!(await repo.userByEmail(email)) || (await repo.pendingInvitationsFor(email)).length > 0
   }
 
   async function userFor(email) {
@@ -178,4 +178,10 @@ export function appendCookie(res, cookie) {
 
 export function clientIp(req) {
   return req.clientIp || req.socket?.remoteAddress || 'unknown'
+}
+
+/** Sign-up policy: the one the owner set in /admin/ (instance setting `signup`), or else the configured one */
+export async function signupPolicy(config, repo) {
+  const value = await repo.setting('signup')
+  return ['open', 'invite'].includes(value) ? value : config.signup
 }

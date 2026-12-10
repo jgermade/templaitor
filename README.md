@@ -563,20 +563,27 @@ tools do not change: `templaitor editor`, `make up` and `compile` keep working a
 - **Roles**: the **owner** of the instance (exactly one) administers every application, decides who creates
   applications (the owner, by default, or anyone signed in) and can hand the ownership over (also from the
   server: `templaitor owner --email …`). Inside an application: `member` (edits templates, sends tests,
-  reads the send log) · `admin` (also members, SMTP, API keys). Upgraded installations map `owner`/`admin`
+  reads the send history) · `admin` (also members, SMTP, API access, retries). Upgraded installations map `owner`/`admin`
   to `admin` and `editor`/`viewer` to `member`.
-- **Applications** with members and invitations by email; `signup: invite` only lets invited emails in. A new application starts blank or from the demo project.
+- **Applications** with members and invitations by email; `signup: invite` only lets invited emails in (the
+  owner can change it in `/admin/`). A new application starts blank or from the demo project.
   Applications were called *organizations* before: `/orgs/*` still answers as a deprecated alias of `/apps/*`.
 - **API access**: API keys (`Bearer tpl_…`, full access) or **API clients with `private_key_jwt`**
   (RFC 7523): the client keeps its private key and registers only the public one (PEM/JWK, or a `jwks_uri`).
   It signs a short JWT, exchanges it at `POST /oauth/token` (client credentials) for a 15-minute access token
   (`Bearer tplat_…`) limited to its scopes (`send`, `render`, `read`). Assertions are single-use (`jti`), `aud`
   is the token endpoint, `none` and HMAC are refused; discovery at `/.well-known/oauth-authorization-server`.
-- **Console and editor**: the service's pages are a console: `/` (dashboard: your applications, a new
-  one), `/login/` (sign in; `?next=` comes back), `/account/` (name and passkeys) and `/setup/`. The editor
-  lives at **`/editor/`** and works on the active application's project; its top bar has the application
-  switcher and the settings (members, SMTP, API keys and clients, send log). Old `/#…` editor links open
-  `/editor/`.
+- **Console and editor**: the service's pages are a console, with an application switcher in its header:
+  - `/`: the dashboard (the active application's sends in the last 7 days and its recent failures, your
+    applications, a new one).
+  - `/history/`: the **send history**, with filters (status, template, recipient, dates) kept in the URL, each
+    message's detail (HTML / text preview, attempts, error) and **retry** of a failed message (admins).
+  - `/admin/`: the application (name, members and invitations, SMTP, API keys and clients) and, for the owner,
+    the instance (applications, users, system SMTP, who signs in and who creates applications, ownership).
+  - `/login/` (sign in; `?next=` comes back), `/account/` (name and passkeys) and `/setup/`.
+
+  The editor lives at **`/editor/`** and works on the active application's project; its top bar links to the
+  history, the admin and the account. Old `/#…` editor links open `/editor/`.
 - **Template storage** (configurable): `fs` — a project folder per application (`dataDir/apps/<slug>`; an
   installation from before the rename keeps its `dataDir/orgs`), or
   an existing folder such as a git checkout (`storage.projects`) — or `db` — the files live in the database
@@ -585,7 +592,7 @@ tools do not change: `templaitor editor`, `make up` and `compile` keep working a
   and versions are commits authored by the signed-in user; with `db` they are stored in the database.
 - **Sending service** with each application's **SMTP** (SES, Postmark, Mailgun, Brevo, your own server…;
   the password is stored encrypted), a persistent **queue** with retries (30 s → 6 h, 6 attempts) and a
-  **send log** (the HTML, text and attachments of sent messages are purged after `send.retentionDays`,
+  **send history** (the HTML, text and attachments of sent messages are purged after `send.retentionDays`,
   30 by default; the metadata stays):
 
 ```bash
