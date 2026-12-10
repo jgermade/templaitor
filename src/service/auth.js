@@ -52,6 +52,7 @@ export function createAuth({ config, repo, mailer }) {
 
   return {
     sessionOf,
+    startSession,
 
     async requestCode(req, { email }) {
       email = normEmail(email)

@@ -11,6 +11,9 @@ data:
   TEMPLAITOR_DATABASE: {{ .Values.config.database.driver | quote }}
   TEMPLAITOR_TRUST_PROXY: {{ .Values.config.trustProxy | quote }}
   TEMPLAITOR_RETENTION_DAYS: {{ .Values.config.retentionDays | quote }}
+  {{- with .Values.config.owner }}
+  TEMPLAITOR_OWNER: {{ . | quote }}
+  {{- end }}
   {{- if .Values.project.enabled }}
   TEMPLAITOR_PROJECT: {{ .Values.project.dir | quote }}
   TEMPLAITOR_ADMINS: {{ join "," .Values.project.admins | quote }}

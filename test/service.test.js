@@ -8,7 +8,8 @@ import http from 'node:http'
 import { loadServiceConfig } from '../src/service/config.js'
 import { createService } from '../src/service/app.js'
 import { isPrivateAddress, safeFetch } from '../src/service/netguard.js'
-import { encrypt, decrypt } from '../src/service/crypto.js'
+import { encrypt, decrypt, hashToken } from '../src/service/crypto.js'
+import { MIGRATIONS } from '../src/service/db/migrations.js'
 import { listEngines, setPdfSandbox, closePdfBrowser } from '../src/engine/pdf.js'
 
 const SECRET = 'test-secret-0123456789-0123456789-abcdef'
@@ -54,11 +55,20 @@ async function startService(overrides = {}, pgAdminUrl = null) {
   const server = http.createServer()
   await new Promise(r => server.listen(0, '127.0.0.1', r))
   const baseUrl = `http://127.0.0.1:${server.address().port}`
-  const config = loadServiceConfig({ cwd: dataDir, env: {}, overrides: { secret: SECRET, dataDir, baseUrl, ...overrides } })
-  const service = await createService(config, { transportFactory, mailTransportFactory: () => ({ sendMail: async () => ({}) }), log: process.env.DEBUG_SVC ? console.log : null })
+  const config = loadServiceConfig({ cwd: dataDir, env: {}, overrides: { secret: SECRET, dataDir, baseUrl, owner: 'owner@example.com', ...overrides } })
+  // service emails (codes, invitations): recorded with the SMTP they went through; host down.example.com fails
+  const mails = []
+  const mailTransportFactory = (smtp) => ({
+    sendMail: async (msg) => {
+      if (smtp?.host === 'down.example.com') throw new Error('connect ECONNREFUSED down.example.com:587')
+      mails.push({ ...msg, smtp })
+      return {}
+    },
+  })
+  const service = await createService(config, { transportFactory, mailTransportFactory, log: process.env.DEBUG_SVC ? console.log : null })
   server.on('request', service.handler)
   return {
-    service, baseUrl, sent, config,
+    service, baseUrl, sent, mails, config,
     failWith: (e) => { failNext = e },
     async close() { await service.close(); await new Promise(r => server.close(r)); await pgDb?.drop() },
   }
@@ -448,6 +458,148 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
 })
 
 after(async () => { setPdfSandbox(false); await closePdfBrowser() })
+
+for (const [driver, pgUrl] of DRIVERS) test(`service (${driver}): setup mode — token, a code sent through the SMTP, then the owner and the system SMTP`, async () => {
+  const svc = await startService({ owner: null }, pgUrl)
+  try {
+    const token = svc.service.setupToken
+    assert.ok(token && token.length > 30, 'a setup token is issued')
+    const c = client(svc)
+    const raw = (u) => fetch(svc.baseUrl + u, { redirect: 'manual' })
+
+    // everything waits for the setup, except /healthz, the setup page and the send API
+    assert.deepEqual((await c.get('/healthz')).data, { ok: true, setup: true })
+    const session = await c.get('/auth/session')
+    assert.equal(session.status, 503)
+    assert.equal(session.data.setup, true)
+    assert.equal((await raw('/')).headers.get('location'), '/setup/')
+    assert.equal((await raw('/history/')).status, 302)
+    const page = await raw('/setup/')
+    assert.equal(page.status, 200)
+    assert.match(await page.text(), /Set up templaitor/)
+    assert.deepEqual((await c.get('/setup/status')).data, { setup: true, appName: 'templaitor', smtpFromConfig: false })
+    assert.equal((await c.post('/auth/code', { email: 'x@example.com' })).status, 503)
+    // an upgraded installation (applications and API keys, no owner yet) keeps sending
+    const app = await svc.service.repo.createApp({ name: 'Legacy', slug: 'legacy' })
+    const key = 'tpl_legacy00_' + 'k'.repeat(32)
+    await svc.service.repo.createApiKey({ appId: app.id, name: 'old', prefix: 'legacy00', keyHash: hashToken(SECRET, key), createdBy: null })
+    const v1 = await c.get('/v1/messages/nope', { Authorization: `Bearer ${key}` })
+    assert.equal(v1.status, 404, 'the send API answers (here: no such message), not 503')
+
+    const smtp = { host: 'smtp.example.com', port: 587, security: 'starttls', user: 'mailer', password: 'pw-123', from: 'templaitor <no-reply@example.com>' }
+    // wrong token · invalid data · an SMTP that cannot send
+    assert.equal((await c.post('/setup/start', { token: 'nope', email: 'boss@example.com', smtp })).status, 403)
+    assert.equal((await c.post('/setup/start', { token, email: 'not-an-email', smtp })).status, 400)
+    assert.equal((await c.post('/setup/start', { token, email: 'boss@example.com', smtp: { ...smtp, from: '' } })).status, 400)
+    const down = await c.post('/setup/start', { token, email: 'boss@example.com', smtp: { ...smtp, host: 'down.example.com' } })
+    assert.equal(down.status, 400)
+    assert.match(down.data.error, /could not be sent with this SMTP: connect ECONNREFUSED/)
+    assert.equal(await svc.service.repo.owner(), null)
+
+    // a restart issues a new token: the previous one stops working
+    const restarted = await createService(svc.config, { log: null, mailTransportFactory: () => ({ sendMail: async () => ({}) }) })
+    const token2 = restarted.setupToken
+    await restarted.close()
+    assert.notEqual(token2, token)
+    assert.equal((await c.post('/setup/start', { token, email: 'boss@example.com', smtp })).status, 403)
+
+    // the code goes to the owner through the SMTP being set up
+    const started = await c.post('/setup/start', { token: token2, email: 'Boss@Example.com', smtp })
+    assert.equal(started.status, 200, JSON.stringify(started.data))
+    assert.equal(started.data.email, 'boss@example.com')
+    const mail = svc.mails.findLast(m => m.to === 'boss@example.com')
+    assert.equal(mail.smtp.host, 'smtp.example.com')
+    assert.equal(mail.smtp.pass, 'pw-123')
+    assert.equal(mail.smtp.requireTLS, true)
+    assert.equal(mail.from, 'templaitor <no-reply@example.com>')
+    const code = mail.subject.match(/\b(\d{6})\b/)[1]
+    assert.equal(await svc.service.repo.setting('smtp'), null, 'nothing is stored before the code is verified')
+
+    // the code needs the token too; wrong codes count
+    assert.equal((await c.post('/setup/verify', { token: 'nope', code })).status, 403)
+    assert.equal((await c.post('/setup/verify', { token: token2, code: '000000x' })).status, 400)
+    const done = await c.post('/setup/verify', { token: token2, code })
+    assert.equal(done.status, 200, JSON.stringify(done.data))
+
+    // the owner is signed in; the SMTP is the system SMTP (password encrypted at rest)
+    const s = (await c.get('/auth/session')).data
+    assert.equal(s.user.email, 'boss@example.com')
+    assert.equal((await svc.service.repo.owner()).email, 'boss@example.com')
+    const stored = await svc.service.repo.setting('smtp')
+    assert.equal(stored.host, 'smtp.example.com')
+    assert.notEqual(stored.passEnc, 'pw-123')
+    assert.equal(decrypt(SECRET, stored.passEnc), 'pw-123')
+    assert.equal((await svc.service.systemSmtp()).host, 'smtp.example.com')
+    const other = client(svc)
+    await other.post('/auth/code', { email: 'boss@example.com' })
+    assert.equal(svc.mails.findLast(m => /sign-in code/.test(m.subject)).smtp.host, 'smtp.example.com', 'sign-in codes use the stored SMTP')
+
+    // setup is over
+    assert.deepEqual((await c.get('/healthz')).data, { ok: true })
+    assert.deepEqual((await c.get('/setup/status')).data, { setup: false })
+    assert.equal((await raw('/setup/')).headers.get('location'), '/')
+    assert.equal((await c.post('/setup/start', { token: token2, email: 'eve@example.com', smtp })).status, 409)
+    assert.equal((await c.post('/setup/verify', { token: token2, code })).status, 409)
+    // a restart with an owner issues no token
+    const again = await createService(svc.config, { log: null })
+    assert.equal(again.setupToken, null)
+    await again.close()
+
+    // the old /orgs paths are deprecated aliases of /apps
+    const old = await c.get('/orgs')
+    assert.equal(old.status, 200)
+    assert.ok(Array.isArray(old.data))
+    assert.equal(old.headers.get('deprecation'), 'true')
+  } finally {
+    await svc.close()
+  }
+})
+
+test('service: setup with the system SMTP from the configuration asks for no SMTP', async () => {
+  const svc = await startService({ owner: null, smtp: { host: 'config-smtp.example.com', port: 25, from: 'ops <ops@example.com>' } })
+  try {
+    const c = client(svc)
+    assert.equal((await c.get('/setup/status')).data.smtpFromConfig, true)
+    assert.equal((await c.post('/setup/start', { token: svc.service.setupToken, email: 'ops@example.com' })).status, 200)
+    const mail = svc.mails.findLast(m => m.to === 'ops@example.com')
+    assert.equal(mail.smtp.host, 'config-smtp.example.com')
+    const code = mail.subject.match(/\b(\d{6})\b/)[1]
+    assert.equal((await c.post('/setup/verify', { token: svc.service.setupToken, code })).status, 200)
+    assert.equal(await svc.service.repo.setting('smtp'), null, 'the configured SMTP is not copied into the database')
+  } finally {
+    await svc.close()
+  }
+})
+
+test('service: `owner` in the configuration skips setup; an existing database is migrated (organizations → applications)', async () => {
+  // a database created before the rename: organizations, a member, a key
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-svc-old-'))
+  const { DatabaseSync } = await import('node:sqlite')
+  const old = new DatabaseSync(path.join(dataDir, 'templaitor.db'))
+  old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)')
+  for (const [i, m] of MIGRATIONS.slice(0, 3).entries()) {
+    old.exec(m({ bigint: 'INTEGER', blob: 'BLOB' }))
+    old.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(i + 1, Date.now())
+  }
+  old.prepare("INSERT INTO users (id, email, name, created_at) VALUES ('u1', 'ada@example.com', 'Ada', 1)").run()
+  old.prepare("INSERT INTO orgs (id, slug, name, created_at) VALUES ('o1', 'acme', 'Acme', 1)").run()
+  old.prepare("INSERT INTO memberships (org_id, user_id, role, created_at) VALUES ('o1', 'u1', 'owner', 1)").run()
+  old.close()
+
+  const config = loadServiceConfig({ cwd: dataDir, env: { TEMPLAITOR_OWNER: 'Ada@Example.com' }, overrides: { secret: SECRET, dataDir } })
+  const service = await createService(config, { log: null })
+  try {
+    assert.equal(service.setupToken, null)
+    assert.equal((await service.repo.owner()).id, 'u1', 'the existing user with that email becomes the owner')
+    const apps = await service.repo.appsOfUser('u1')
+    assert.deepEqual(apps.map(a => [a.slug, a.role]), [['acme', 'owner']])
+    // foreign keys follow the renamed table: deleting the application removes its memberships
+    await service.repo.deleteApp('o1')
+    assert.equal(await service.repo.membership('o1', 'u1'), null)
+  } finally {
+    await service.close()
+  }
+})
 
 test('service: project mode serves one deployed project (read-only, env API keys, admins, snapshot versions)', { timeout: 60000 }, async () => {
   const { execFileSync } = await import('node:child_process')

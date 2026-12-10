@@ -15,6 +15,8 @@ import { listTemplates } from '../engine/project.js'
 import { listVersions } from '../engine/versions.js'
 import { templateSchema } from '../engine/message.js'
 import { setPdfSandbox } from '../engine/pdf.js'
+import { createSetup, storedSmtp } from './setup.js'
+import { setupPage } from './setup-page.js'
 
 const EDITOR_DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist/editor')
 const MIME = {
@@ -28,8 +30,11 @@ export async function createService(config, { transportFactory, mailTransportFac
   setPdfSandbox(true, { fontHosts: config.pdf?.fontHosts })
   const db = await openDatabase(config.database)
   const repo = createRepo(db)
-  const mailer = createMailer(config, { transportFactory: mailTransportFactory, log })
+  // system SMTP: the configured one, or else the one stored at setup
+  const systemSmtp = async () => config.smtp ?? storedSmtp(config.secret, await repo.setting('smtp'))
+  const mailer = createMailer(config, { transportFactory: mailTransportFactory, log, systemSmtp })
   const auth = createAuth({ config, repo, mailer })
+  const setup = createSetup({ config, repo, mailer, auth, log })
   const storage = createStorage({ config, repo, log })
   const workspaces = createWorkspaces({ config, repo, storage })
   const sender = createSender({ config, repo, workspaces, transportFactory, log })
@@ -49,6 +54,9 @@ export async function createService(config, { transportFactory, mailTransportFac
       else await repo.setRole(app.id, user.id, 'owner')
     }
   }
+
+  // an instance with no owner starts in setup mode (or gets the configured owner)
+  const setupToken = await setup.init()
 
   // ── helpers ──
   const requireUser = (ctx) => {
@@ -91,7 +99,12 @@ export async function createService(config, { transportFactory, mailTransportFac
 
   // ── JSON routes ──
   const routes = [
-    ['GET', '/healthz', () => ({ ok: true })],
+    ['GET', '/healthz', async () => ({ ok: true, ...(await setup.needsSetup() ? { setup: true } : {}) })],
+
+    // setup mode (no owner yet)
+    ['GET', '/setup/status', async () => setup.status()],
+    ['POST', '/setup/start', async (ctx) => setup.start(ctx.req, ctx.body)],
+    ['POST', '/setup/verify', async (ctx) => setup.verify(ctx.req, ctx.res, ctx.body)],
 
     // session and account
     ['GET', '/auth/session', async (ctx) => {
@@ -314,6 +327,22 @@ export async function createService(config, { transportFactory, mailTransportFac
         const o = req.headers.origin
         if (o ? o !== origin : req.headers['sec-fetch-site'] === 'cross-site') throw httpError(403, 'Cross-site request blocked')
       }
+
+      // setup mode: only the setup page, its routes, /healthz and the send API (existing API keys keep
+      // sending while an upgraded installation is being claimed) answer
+      const inSetup = await setup.needsSetup()
+      if (url.pathname === '/setup' || url.pathname === '/setup/') {
+        if (req.method !== 'GET') throw httpError(404, 'Route not found')
+        if (!inSetup) return redirect(res, '/')
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+        return res.end(setupPage({ appName: config.appName }))
+      }
+      if (inSetup && !isApiV1 && url.pathname !== '/healthz' && !url.pathname.startsWith('/setup/')) {
+        const json = /^\/(api|auth|apps|static|preview)(\/|$)/.test(url.pathname) || req.method !== 'GET'
+        if (!json) return redirect(res, '/setup/')
+        return sendJson(res, { error: 'This templaitor is not set up yet: open /setup/ to claim it', setup: true }, 503)
+      }
+
       const ctx = { req, res, query: url.searchParams, auth: isApiV1 ? null : await auth.sessionOf(req), status: 200 }
 
       // app-scoped editor API, static files and shareable previews of the active app
@@ -371,6 +400,10 @@ export async function createService(config, { transportFactory, mailTransportFac
 
   return {
     handler,
+    /** Setup token issued on start (no owner yet) or null: `templaitor serve` prints it */
+    setupToken,
+    setup,
+    systemSmtp,
     repo,
     mailer,
     sender,
@@ -387,6 +420,11 @@ export async function createService(config, { transportFactory, mailTransportFac
       await db.close()
     },
   }
+}
+
+function redirect(res, location) {
+  res.writeHead(302, { Location: location, 'Cache-Control': 'no-store' })
+  res.end()
 }
 
 function compile(pattern) {

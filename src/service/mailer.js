@@ -1,31 +1,40 @@
-// Service emails (sign-in codes, invitations) sent with the system SMTP of templaitor.server.yml.
+// Service emails (sign-in codes, invitations, the setup code) sent with the system SMTP: the one in
+// templaitor.server.yml / env, or else the one stored at setup (`systemSmtp()` gives the effective one).
 // Without a system SMTP the email is printed to the console (development) and kept in `outbox`.
+import crypto from 'node:crypto'
 
-export function createMailer(config, { transportFactory, log = console.log } = {}) {
+export function createMailer(config, { transportFactory, log = console.log, systemSmtp = async () => config.smtp } = {}) {
   const outbox = []
-  let transport = null
-  const getTransport = async () => {
-    if (transport) return transport
-    if (transportFactory) return (transport = transportFactory(config.smtp))
-    const { default: nodemailer } = await import('nodemailer')
-    transport = nodemailer.createTransport({
-      host: config.smtp.host,
-      port: config.smtp.port,
-      secure: config.smtp.secure,
-      ...(config.smtp.user ? { auth: { user: config.smtp.user, pass: config.smtp.pass } } : {}),
-    })
-    return transport
+  const transports = new Map() // SMTP settings hash → transport
+
+  async function transportFor(smtp) {
+    const key = crypto.createHash('sha1').update(JSON.stringify(smtp ?? null)).digest('hex')
+    if (!transports.has(key)) {
+      if (transportFactory) transports.set(key, transportFactory(smtp))
+      else {
+        const { default: nodemailer } = await import('nodemailer')
+        transports.set(key, nodemailer.createTransport({
+          host: smtp.host, port: smtp.port, secure: !!smtp.secure, requireTLS: !!smtp.requireTLS,
+          ...(smtp.user ? { auth: { user: smtp.user, pass: smtp.pass } } : {}),
+        }))
+      }
+    }
+    return transports.get(key)
   }
 
-  async function send({ to, subject, text, html }) {
-    outbox.push({ to, subject, text, html, at: Date.now() })
-    if (outbox.length > 50) outbox.shift()
-    if (!config.smtp && !transportFactory) {
+  /** Sends with the system SMTP, or with `smtp` when given (setup: it must work before it is stored) */
+  async function send({ to, subject, text, html }, { smtp } = {}) {
+    const via = smtp ?? await systemSmtp()
+    if (!via && !transportFactory) {
+      outbox.push({ to, subject, text, html, at: Date.now() })
+      if (outbox.length > 50) outbox.shift()
       log?.(`\n✉ (no system SMTP configured) to: ${to}\n  ${subject}\n  ${text.replace(/\n/g, '\n  ')}\n`)
       return
     }
-    const t = await getTransport()
-    await t.sendMail({ from: config.smtp?.from || 'templaitor <no-reply@localhost>', to, subject, text, html })
+    const t = await transportFor(via)
+    await t.sendMail({ from: via?.from || 'templaitor <no-reply@localhost>', to, subject, text, html })
+    outbox.push({ to, subject, text, html, at: Date.now() })
+    if (outbox.length > 50) outbox.shift()
   }
 
   return {
@@ -39,6 +48,14 @@ export function createMailer(config, { transportFactory, log = console.log } = {
         <p style="margin:0 0 16px;font-size:32px;font-weight:700;letter-spacing:6px;font-family:monospace">${code}</p>
         <p style="margin:0;color:#4b5563">It expires in 10 minutes. If you did not request it, ignore this email.</p>`),
     }),
+    sendSetupCode: (to, code, smtp) => send({
+      to,
+      subject: `${code} is your ${config.appName} setup code`,
+      text: `Your setup code is ${code}\n\nIt expires in 10 minutes. Enter it in the setup page to become the owner of ${config.baseUrl}.\n\nThis email also confirms that the SMTP settings work.`,
+      html: layout(config, `Your setup code`, `<p style="margin:0 0 16px">Enter this code in the setup page to become the owner of <b>${esc(config.baseUrl)}</b>:</p>
+        <p style="margin:0 0 16px;font-size:32px;font-weight:700;letter-spacing:6px;font-family:monospace">${code}</p>
+        <p style="margin:0;color:#4b5563">It expires in 10 minutes. This email also confirms that the SMTP settings work.</p>`),
+    }, { smtp }),
     sendInvitation: (to, { applicationName, inviter }) => send({
       to,
       subject: `${inviter} invited you to ${applicationName} on ${config.appName}`,

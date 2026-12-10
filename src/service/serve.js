@@ -14,7 +14,18 @@ export async function serve({ cwd, file, port, host } = {}) {
   server.requestTimeout = 120000
   await new Promise(r => server.listen(config.port, config.host, r))
   console.log(`\n✎ templaitor service → ${config.baseUrl} (listening on ${config.host}:${config.port})`)
-  console.log(`  data: ${config.dataDir} · database: ${config.database.driver} · storage: ${config.storage.driver} · signup: ${config.signup} · system SMTP: ${config.smtp ? config.smtp.host : 'none (codes printed here)'}\n`)
+  if (service.setupToken) {
+    console.log(`
+  ┌─ Setup ─────────────────────────────────────────────────────────────
+  │ This templaitor has no owner. Open ${config.baseUrl}/setup/
+  │ and enter this setup token (valid for 1 hour, until the next restart):
+  │
+  │   ${service.setupToken}
+  │
+  │ (or set TEMPLAITOR_OWNER to name the owner without the setup page)
+  └─────────────────────────────────────────────────────────────────────`)
+  }
+  console.log(`  data: ${config.dataDir} · database: ${config.database.driver} · storage: ${config.storage.driver} · signup: ${config.signup} · system SMTP: ${(await service.systemSmtp())?.host ?? (service.setupToken ? 'entered at setup' : 'none (codes printed here)')}\n`)
   const stop = async () => {
     console.log('\nStopping…')
     server.close()

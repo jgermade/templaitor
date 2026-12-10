@@ -4,16 +4,18 @@ port: 3000
 dataDir: ./data
 # secret: …              # prefer TEMPLAITOR_SECRET in the environment
 signup: invite           # open · invite
+# owner: ops@example.com # or TEMPLAITOR_OWNER: the instance owner, with no setup page. Without it, a service with
+                         #   no owner prints a setup token and is claimed at /setup/ (token + email + SMTP)
 trustProxy: true
 database:
   driver: sqlite         # sqlite (file in dataDir) · postgres (several instances)
   # url: postgres://user:pass@host:5432/templaitor   # or TEMPLAITOR_DATABASE_URL
 storage:
-  driver: fs             # fs (folder per org) · db (files in the database)
-  dir: orgs              # fs: one project per org under dataDir/orgs/<slug>
-  projects:              # fs: orgs mapped to existing folders (e.g. a git checkout)
+  driver: fs             # fs (folder per app) · db (files in the database)
+  dir: apps              # fs: one project per app under dataDir/apps/<slug>
+  projects:              # fs: apps mapped to existing folders (e.g. a git checkout)
     # acme: /srv/acme/emails
-smtp:                    # sign-in codes and invitations
+smtp:                    # system SMTP: sign-in codes and invitations (without it, the one entered at /setup/)
   host: smtp.example.com
   port: 587
   user: templaitor

@@ -156,6 +156,17 @@ export const MIGRATIONS = [
   ALTER TABLE files RENAME COLUMN org_id TO app_id;
   ALTER TABLE versions RENAME COLUMN org_id TO app_id;
   `,
+  // the instance owner (exactly one, enforced by the partial unique index) and instance-wide settings
+  // (system SMTP, setup state) as JSON values
+  (t) => `
+  ALTER TABLE users ADD COLUMN is_owner INTEGER NOT NULL DEFAULT 0;
+  CREATE UNIQUE INDEX users_single_owner ON users(is_owner) WHERE is_owner = 1;
+  CREATE TABLE instance_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at ${t.bigint} NOT NULL
+  );
+  `,
 ]
 
 /** Applies the pending migrations (each one in a transaction) */

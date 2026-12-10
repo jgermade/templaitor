@@ -24,6 +24,18 @@ export function createRepo(db) {
     updateUser: (id, { name }) => db.run('UPDATE users SET name = ? WHERE id = ?', name, id),
     touchLogin: (id) => db.run('UPDATE users SET last_login_at = ? WHERE id = ?', now(), id),
 
+    // ── Instance owner and settings ──
+    owner: () => db.get('SELECT * FROM users WHERE is_owner = 1').then(numbers),
+    /** Makes `userId` the owner (there is exactly one: the previous owner, if any, stops being it) */
+    setOwner: (userId) => db.tx(async () => {
+      await db.run('UPDATE users SET is_owner = 0 WHERE is_owner = 1')
+      await db.run('UPDATE users SET is_owner = 1 WHERE id = ?', userId)
+    }),
+    setting: async (key) => json((await db.get('SELECT value FROM instance_settings WHERE key = ?', key))?.value, null),
+    setSetting: (key, value) => db.run(`INSERT INTO instance_settings (key, value, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, JSON.stringify(value), now()),
+    deleteSetting: (key) => db.run('DELETE FROM instance_settings WHERE key = ?', key),
+
     // ── Sessions ──
     async createSession({ tokenHash, userId, ttlMs, userAgent = '', activeAppId = null }) {
       const id = randomId()

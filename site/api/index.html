@@ -146,6 +146,7 @@
       </ul>
       <h2>Hosted service</h2>
       <ul>
+        <li><a href="#setup">Setup</a></li>
         <li><a href="#auth">Sign-in and account</a></li>
         <li><a href="#apps">Applications</a></li>
         <li><a href="#members">Members and invitations</a></li>
@@ -479,6 +480,32 @@ HTTP/1.1 202 Accepted
       <h2 class="group" id="hosted">Hosted service</h2>
       <p>Account endpoints of <code>templaitor serve</code> (Docker image, Helm chart). They use the session cookie set by sign-in.</p>
 
+      <h3 id="setup">Setup</h3>
+      <p>A service with no owner starts in <strong>setup mode</strong>: it prints a setup token (valid for one hour; each
+        start of the service issues a new one) and the page <code>/setup/</code> claims the instance. Until then every other
+        path answers <code>503 { "error": "…", "setup": true }</code> (or redirects pages to <code>/setup/</code>), except
+        <code>/healthz</code> and the send API (<code>/v1/*</code>), so an upgraded installation keeps sending.
+        <code>owner</code> / <code>TEMPLAITOR_OWNER</code> in the configuration names the owner without the page.</p>
+      <section class="ep" id="get-setup-status" data-route="GET /setup/status">
+        <h4><span class="m get">GET</span> <code>/setup/status</code></h4>
+        <p><code>{ "setup": true, "appName": "templaitor", "smtpFromConfig": false }</code> in setup mode, <code>{ "setup": false }</code>
+          once the instance has an owner. <code>smtpFromConfig</code>: the system SMTP comes from the configuration, so the form does not ask for one.</p>
+      </section>
+      <section class="ep" id="post-setup-start" data-route="POST /setup/start">
+        <h4><span class="m post">POST</span> <code>/setup/start</code></h4>
+        <p><code>{ token, email, smtp: { host, port, security, user, password, from } }</code> (<code>security</code>:
+          <code>starttls</code> · <code>tls</code> · <code>none</code>; no <code>smtp</code> when it comes from the configuration).
+          Sends a 6-digit code to <code>email</code> <em>through that SMTP</em>, which proves that it works → <code>{ "ok": true, "email": "…" }</code>.
+          Nothing is stored until the code is verified. <code>403</code>: wrong or expired token · <code>400</code>: invalid data or
+          the SMTP could not send · <code>409</code>: the instance already has an owner.</p>
+      </section>
+      <section class="ep" id="post-setup-verify" data-route="POST /setup/verify">
+        <h4><span class="m post">POST</span> <code>/setup/verify</code></h4>
+        <p><code>{ token, code }</code> (10 minutes, 5 attempts). Creates the owner (or makes the existing user with that email
+          the owner), stores the SMTP as the system SMTP (its password encrypted with <code>secret</code>), ends setup mode and
+          signs the owner in (session cookie) → <code>{ "ok": true }</code>.</p>
+      </section>
+
       <h3 id="auth">Sign-in and account</h3>
       <section class="ep" id="get-auth-session" data-route="GET /auth/session">
         <h4><span class="m get">GET</span> <code>/auth/session</code></h4>
@@ -658,7 +685,7 @@ HTTP/1.1 202 Accepted
       <h3 id="health">Health check</h3>
       <section class="ep" id="get-healthz" data-route="GET /healthz">
         <h4><span class="m get">GET</span> <code>/healthz</code></h4>
-        <p>Liveness probe → <code>{ "ok": true }</code>.</p>
+        <p>Liveness probe → <code>{ "ok": true }</code> (<code>{ "ok": true, "setup": true }</code> in setup mode).</p>
       </section>
     </main>
   </div>

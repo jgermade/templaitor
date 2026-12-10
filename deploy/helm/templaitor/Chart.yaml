@@ -1,6 +1,6 @@
 apiVersion: v2
 name: templaitor
-description: templaitor hosted service — users, organizations, MJML template editor and send API with accessible PDFs
+description: templaitor hosted service — users, applications, MJML template editor and send API with accessible PDFs
 type: application
 # version and appVersion are stamped with the release version by the release workflow
 version: 0.1.2

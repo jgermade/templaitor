@@ -6,6 +6,9 @@
 //   secret: …                                    # or TEMPLAITOR_SECRET (≥ 32 chars): encrypts SMTP passwords
 //   trustProxy: false                            # true behind a reverse proxy (X-Forwarded-For)
 //   signup: open                                 # open · invite (only invited emails can sign in)
+//   owner: ops@example.com                       # or TEMPLAITOR_OWNER: owner of the instance, for deployments that
+//                                                #   cannot use the setup page (without it, a service with no owner
+//                                                #   starts in setup mode and prints a setup token)
 //   database:
 //     driver: sqlite                             # sqlite (file in dataDir) · postgres
 //     file: templaitor.db                        # sqlite
@@ -15,7 +18,8 @@
 //     dir: apps                                  # fs: folder holding one project per app (relative to dataDir)
 //     projects:                                  # fs: apps mapped to existing folders (e.g. git checkouts)
 //       acme: /srv/acme/emails
-//   smtp:                                        # service emails (sign-in codes, invitations)
+//   smtp:                                        # system SMTP: service emails (sign-in codes, invitations); without
+//                                                #   it, the one entered at setup (stored encrypted) is used
 //     host: smtp.example.com
 //     port: 587
 //     secure: false
@@ -85,6 +89,8 @@ export function loadServiceConfig({ cwd = process.cwd(), file, env = process.env
     trustProxy: String(env.TEMPLAITOR_TRUST_PROXY ?? raw.trustProxy ?? 'false') === 'true',
     signup: (env.TEMPLAITOR_SIGNUP || raw.signup || (project ? 'invite' : 'open')) === 'invite' ? 'invite' : 'open', // project mode: invite by default
     appName: raw.appName || 'templaitor',
+    // owner of the instance for non-interactive deployments (otherwise the setup page claims it)
+    owner: String(env.TEMPLAITOR_OWNER || raw.owner || '').trim().toLowerCase() || null,
     project,
     database: databaseConfig(raw.database || {}, env, dataDir),
     storage: {
