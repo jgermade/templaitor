@@ -51,6 +51,13 @@ export default defineConfig({
   build: {
     outDir: fileURLToPath(new URL('./dist/editor', import.meta.url)),
     emptyOutDir: true,
+    // two pages: the editor (index.html, also `templaitor editor`) and the hosted service's console
+    rollupOptions: {
+      input: {
+        index: fileURLToPath(new URL('./editor/index.html', import.meta.url)),
+        console: fileURLToPath(new URL('./editor/console.html', import.meta.url)),
+      },
+    },
     chunkSizeWarningLimit: 1500,
   },
 })

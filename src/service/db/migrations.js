@@ -144,6 +144,75 @@ export const MIGRATIONS = [
   `,
   // version of the template a message was sent with (`/v1/send { version }`), JSON { number, rev, short }
   () => 'ALTER TABLE messages ADD COLUMN template_version TEXT',
+  // organizations are called applications (SQLite ≥ 3.25 and Postgres rename columns in place; foreign keys,
+  // indexes and UNIQUE constraints follow the renamed table and columns)
+  () => `
+  ALTER TABLE orgs RENAME TO apps;
+  ALTER TABLE sessions RENAME COLUMN active_org_id TO active_app_id;
+  ALTER TABLE memberships RENAME COLUMN org_id TO app_id;
+  ALTER TABLE invitations RENAME COLUMN org_id TO app_id;
+  ALTER TABLE api_keys RENAME COLUMN org_id TO app_id;
+  ALTER TABLE messages RENAME COLUMN org_id TO app_id;
+  ALTER TABLE files RENAME COLUMN org_id TO app_id;
+  ALTER TABLE versions RENAME COLUMN org_id TO app_id;
+  `,
+  // the instance owner (exactly one, enforced by the partial unique index) and instance-wide settings
+  // (system SMTP, setup state) as JSON values
+  (t) => `
+  ALTER TABLE users ADD COLUMN is_owner INTEGER NOT NULL DEFAULT 0;
+  CREATE UNIQUE INDEX users_single_owner ON users(is_owner) WHERE is_owner = 1;
+  CREATE TABLE instance_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at ${t.bigint} NOT NULL
+  );
+  `,
+  // application roles are admin / member: owner, admin → admin; editor, viewer → member (the owner is now
+  // the instance's, users.is_owner)
+  () => `
+  UPDATE memberships SET role = CASE WHEN role IN ('owner', 'admin') THEN 'admin' ELSE 'member' END;
+  UPDATE invitations SET role = CASE WHEN role IN ('owner', 'admin') THEN 'admin' ELSE 'member' END;
+  `,
+  // API clients that authenticate with private_key_jwt (RFC 7523): their public keys (or a jwks_uri, whose
+  // JWKS is cached here), the opaque access tokens they get (hashed) and the assertion ids already used
+  (t) => `
+  CREATE TABLE api_clients (
+    id TEXT PRIMARY KEY,
+    app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    scopes TEXT NOT NULL,
+    jwks_uri TEXT,
+    jwks TEXT,
+    jwks_fetched_at ${t.bigint},
+    disabled_at ${t.bigint},
+    created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at ${t.bigint} NOT NULL,
+    last_used_at ${t.bigint}
+  );
+  CREATE INDEX api_clients_app ON api_clients(app_id);
+  CREATE TABLE api_client_keys (
+    id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES api_clients(id) ON DELETE CASCADE,
+    kid TEXT NOT NULL,
+    jwk TEXT NOT NULL,
+    created_at ${t.bigint} NOT NULL,
+    UNIQUE (client_id, kid)
+  );
+  CREATE TABLE oauth_tokens (
+    token_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES api_clients(id) ON DELETE CASCADE,
+    scopes TEXT NOT NULL,
+    expires_at ${t.bigint} NOT NULL,
+    created_at ${t.bigint} NOT NULL
+  );
+  CREATE TABLE jwt_jti (
+    client_id TEXT NOT NULL REFERENCES api_clients(id) ON DELETE CASCADE,
+    jti TEXT NOT NULL,
+    expires_at ${t.bigint} NOT NULL,
+    PRIMARY KEY (client_id, jti)
+  );
+  ALTER TABLE messages ADD COLUMN api_client_id TEXT;
+  `,
 ]
 
 /** Applies the pending migrations (each one in a transaction) */

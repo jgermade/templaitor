@@ -1,5 +1,5 @@
 // Sending service: builds messages (hosted template + data, or raw HTML), queues them in the database
-// and delivers them with each organization's SMTP, with retries.
+// and delivers them with each application's SMTP, with retries.
 import crypto from 'node:crypto'
 import { convert as htmlToText } from 'html-to-text'
 import { renderMessage, renderAttachments } from '../engine/message.js'
@@ -17,10 +17,10 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
   let running = null // promise of the drain in progress
   let stopped = false
 
-  async function transportFor(org, smtp) {
-    const key = `${org.id}:${crypto.createHash('sha1').update(JSON.stringify(smtp)).digest('hex')}`
+  async function transportFor(app, smtp) {
+    const key = `${app.id}:${crypto.createHash('sha1').update(JSON.stringify(smtp)).digest('hex')}`
     if (!transports.has(key)) {
-      for (const k of transports.keys()) if (k.startsWith(`${org.id}:`)) transports.delete(k)
+      for (const k of transports.keys()) if (k.startsWith(`${app.id}:`)) transports.delete(k)
       if (transportFactory) transports.set(key, transportFactory(smtp))
       else {
         const { default: nodemailer } = await import('nodemailer')
@@ -34,12 +34,12 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
   }
 
   /** Builds { kind, template, locale, recipients, subject, html, text, attachments… } from an API request */
-  async function build(org, body) {
+  async function build(app, body) {
     const recipients = parseRecipients(body)
-    const from = fromAddress(org, body.from)
+    const from = fromAddress(app, body.from)
     const headers = { replyTo: body.replyTo ? list(body.replyTo, 'replyTo')[0] : undefined }
     if (body.template) {
-      const ws = await workspaces.get(org.id)
+      const ws = await workspaces.get(app.id)
       const data = body.data && typeof body.data === 'object' ? body.data : {}
       const r = await renderMessage(ws.project, body.template, { lang: body.lang, data, version: body.version })
       return {
@@ -70,19 +70,19 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
     }
   }
 
-  function fromAddress(org, requested) {
-    const smtp = workspaces.smtpOf(org)
+  function fromAddress(app, requested) {
+    const smtp = workspaces.smtpOf(app)
     const base = smtp?.from || `no-reply@${config.rpId}`
     if (!requested) return base
     const domain = (s) => String(s).match(/@([^>\s]+)>?\s*$/)?.[1]?.toLowerCase()
-    if (domain(requested) !== domain(base)) throw httpError(400, `\`from\` must use the organization's domain (${domain(base)})`)
+    if (domain(requested) !== domain(base)) throw httpError(400, `\`from\` must use the application's domain (${domain(base)})`)
     return requested
   }
 
-  async function renderAttachmentsOf(org, payload) {
+  async function renderAttachmentsOf(app, payload) {
     if (!payload.attachments) return []
     if (payload.attachments.snapshot) {
-      const ws = await workspaces.get(org.id)
+      const ws = await workspaces.get(app.id)
       return renderAttachments(ws.project, payload.attachments.snapshot, payload.attachments.data)
     }
     const out = []
@@ -99,12 +99,12 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
   }
 
   async function deliver(m) {
-    const org = await repo.orgById(m.org_id)
-    const smtp = org && workspaces.smtpOf(org)
-    if (!smtp) throw Object.assign(new Error('The organization has no SMTP configured'), { permanent: true })
+    const app = await repo.appById(m.app_id)
+    const smtp = app && workspaces.smtpOf(app)
+    if (!smtp) throw Object.assign(new Error('The application has no SMTP configured'), { permanent: true })
     const p = m.payload
-    const attachments = await renderAttachmentsOf(org, p)
-    const transport = await transportFor(org, smtp)
+    const attachments = await renderAttachmentsOf(app, p)
+    const transport = await transportFor(app, smtp)
     const info = await transport.sendMail({
       from: p.from, to: m.recipients.to, cc: m.recipients.cc, bcc: m.recipients.bcc, replyTo: p.headers?.replyTo,
       subject: m.subject, html: p.html, text: p.text, attachments,
@@ -140,18 +140,18 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
   return {
     build,
     /** Validates, renders and queues a message → message row */
-    async enqueue(org, body, { apiKeyId = null, userId = null, idempotencyKey = null } = {}) {
+    async enqueue(app, body, { apiKeyId = null, apiClientId = null, userId = null, idempotencyKey = null } = {}) {
       if (idempotencyKey) {
-        const prev = await repo.messageByIdempotencyKey(org.id, String(idempotencyKey).slice(0, 200))
+        const prev = await repo.messageByIdempotencyKey(app.id, String(idempotencyKey).slice(0, 200))
         if (prev) return { message: prev, replayed: true }
       }
-      if (!workspaces.smtpOf(org)) throw httpError(409, 'The organization has no SMTP configured (Settings → SMTP)')
-      if (await repo.countRecentSends(org.id, Date.now() - 60e3) >= config.send.rateLimitPerMinute) {
+      if (!workspaces.smtpOf(app)) throw httpError(409, 'The application has no SMTP configured (Settings → SMTP)')
+      if (await repo.countRecentSends(app.id, Date.now() - 60e3) >= config.send.rateLimitPerMinute) {
         throw httpError(429, `Rate limit: ${config.send.rateLimitPerMinute} messages per minute`)
       }
-      const b = await build(org, body)
+      const b = await build(app, body)
       const message = await repo.enqueue({
-        orgId: org.id, apiKeyId, userId, kind: b.kind, template: b.template, templateVersion: b.version, locale: b.locale, recipients: b.recipients,
+        appId: app.id, apiKeyId, apiClientId, userId, kind: b.kind, template: b.template, templateVersion: b.version, locale: b.locale, recipients: b.recipients,
         subject: b.subject, idempotencyKey: idempotencyKey ? String(idempotencyKey).slice(0, 200) : null,
         payload: { from: b.from, headers: b.headers, html: b.html, text: b.text, attachments: b.attachments },
       })
@@ -182,6 +182,7 @@ export function messageView(m) {
     id: m.id, status: m.status, kind: m.kind, template: m.template, version: m.template_version ?? null, locale: m.locale, subject: m.subject,
     to: m.recipients.to, cc: m.recipients.cc, bcc: m.recipients.bcc, attempts: m.attempts,
     attachments: m.payload?.attachments?.names ?? m.payload?.attachments?.list?.map(a => a.filename) ?? [],
+    sentBy: m.api_client_id ? { client: m.api_client_id } : m.api_key_id ? { key: m.api_key_id } : m.user_id ? { user: m.user_id } : null,
     lastError: m.last_error, smtpMessageId: m.smtp_message_id, purged: !!m.payload?.purged,
     createdAt: m.created_at, sentAt: m.sent_at, nextAttemptAt: m.status === 'queued' ? m.next_attempt_at : null,
   }

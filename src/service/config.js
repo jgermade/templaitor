@@ -2,20 +2,24 @@
 //
 //   baseUrl: https://templaitor.example.com     # public URL (passkeys and links depend on it)
 //   port: 3000
-//   dataDir: ./data                              # SQLite database, org projects (fs) and caches
+//   dataDir: ./data                              # SQLite database, app projects (fs) and caches
 //   secret: …                                    # or TEMPLAITOR_SECRET (≥ 32 chars): encrypts SMTP passwords
 //   trustProxy: false                            # true behind a reverse proxy (X-Forwarded-For)
 //   signup: open                                 # open · invite (only invited emails can sign in)
+//   owner: ops@example.com                       # or TEMPLAITOR_OWNER: owner of the instance, for deployments that
+//                                                #   cannot use the setup page (without it, a service with no owner
+//                                                #   starts in setup mode and prints a setup token)
 //   database:
 //     driver: sqlite                             # sqlite (file in dataDir) · postgres
 //     file: templaitor.db                        # sqlite
 //     url: postgres://user:pass@host:5432/db      # postgres (or TEMPLAITOR_DATABASE_URL)
 //   storage:
-//     driver: fs                                 # fs (a project folder per org) · db (files in the database)
-//     dir: orgs                                  # fs: folder holding one project per org (relative to dataDir)
-//     projects:                                  # fs: orgs mapped to existing folders (e.g. git checkouts)
+//     driver: fs                                 # fs (a project folder per app) · db (files in the database)
+//     dir: apps                                  # fs: folder holding one project per app (relative to dataDir)
+//     projects:                                  # fs: apps mapped to existing folders (e.g. git checkouts)
 //       acme: /srv/acme/emails
-//   smtp:                                        # service emails (sign-in codes, invitations)
+//   smtp:                                        # system SMTP: service emails (sign-in codes, invitations); without
+//                                                #   it, the one entered at setup (stored encrypted) is used
 //     host: smtp.example.com
 //     port: 587
 //     secure: false
@@ -24,14 +28,14 @@
 //     from: "templaitor <no-reply@example.com>"
 //   project: .                                   # project mode (or TEMPLAITOR_PROJECT): serve ONE templaitor project —
 //                                                #   e.g. the templates of the repository being deployed — read-only, as the
-//                                                #   organization "project"; no other organizations can be created
+//                                                #   application "project"; no other applications can be created
 //   apiKeys: [ … ]                               # project mode (or TEMPLAITOR_API_KEYS, comma separated, ≥ 24 chars
 //                                                #   each): API keys for /v1/*, besides those created in the UI
-//   admins: [ ops@example.com ]                  # project mode (or TEMPLAITOR_ADMINS): owners of the project
+//   admins: [ ops@example.com ]                  # project mode (or TEMPLAITOR_ADMINS): admins of the project
 //                                                #   (send log, SMTP, API keys); the system `smtp` sends its emails
 //   send:
 //     maxAttempts: 6
-//     rateLimitPerMinute: 120                    # per organization (API sends)
+//     rateLimitPerMinute: 120                    # per application (API sends)
 //     retentionDays: 30                          # then the HTML/text/attachments of sent messages are purged (0 = keep)
 //   pdf:
 //     fontHosts: [fonts.googleapis.com, fonts.gstatic.com]  # (or TEMPLAITOR_PDF_FONT_HOSTS, comma separated; none: off)
@@ -85,11 +89,14 @@ export function loadServiceConfig({ cwd = process.cwd(), file, env = process.env
     trustProxy: String(env.TEMPLAITOR_TRUST_PROXY ?? raw.trustProxy ?? 'false') === 'true',
     signup: (env.TEMPLAITOR_SIGNUP || raw.signup || (project ? 'invite' : 'open')) === 'invite' ? 'invite' : 'open', // project mode: invite by default
     appName: raw.appName || 'templaitor',
+    // owner of the instance for non-interactive deployments (otherwise the setup page claims it)
+    owner: String(env.TEMPLAITOR_OWNER || raw.owner || '').trim().toLowerCase() || null,
     project,
     database: databaseConfig(raw.database || {}, env, dataDir),
     storage: {
       driver: (env.TEMPLAITOR_STORAGE || storage.driver || 'fs') === 'db' ? 'db' : 'fs',
-      dir: path.resolve(dataDir, storage.dir || 'orgs'),
+      // `orgs` was the default folder before organizations were renamed applications: existing installs keep it
+      dir: path.resolve(dataDir, storage.dir || (fs.existsSync(path.join(dataDir, 'orgs')) && !fs.existsSync(path.join(dataDir, 'apps')) ? 'orgs' : 'apps')),
       cacheDir: path.resolve(dataDir, storage.cacheDir || 'cache'),
       projects: Object.fromEntries(Object.entries(storage.projects || {}).map(([slug, dir]) => [slug, path.resolve(cwd, dir)])),
     },
@@ -104,7 +111,7 @@ export function loadServiceConfig({ cwd = process.cwd(), file, env = process.env
     },
   }
   if (project) {
-    // the project is served from its folder (fs storage, mapped to the organization "project")
+    // the project is served from its folder (fs storage, mapped to the application "project")
     cfg.storage.driver = 'fs'
     cfg.storage.projects[project.slug] = project.dir
   }

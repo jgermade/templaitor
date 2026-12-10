@@ -23,14 +23,20 @@ export const svc = {
 class Session {
   mode = $state('unknown') // unknown · local · service
   user = $state(null)
-  orgs = $state([])
-  activeOrg = $state(null)
+  apps = $state([])
+  activeApp = $state(null)
   appName = $state('templaitor')
   signup = $state('open')
+  canCreateApps = $state(false)
 
   isService = $derived(this.mode === 'service')
-  canEdit = $derived(!this.isService || (['editor', 'admin', 'owner'].includes(this.activeOrg?.role) && !this.activeOrg?.readOnly))
-  isAdmin = $derived(['admin', 'owner'].includes(this.activeOrg?.role))
+  // members and admins edit (project applications are read-only: their templates come from the repository)
+  canEdit = $derived(!this.isService || (!!this.activeApp && !this.activeApp.readOnly))
+  isAdmin = $derived(this.activeApp?.role === 'admin')
+  /** Owner of the instance (an implicit admin of every application) */
+  isOwner = $derived(!!this.user?.owner)
+  // the owner deletes applications; so do admins when anyone may create them (self-service)
+  canDeleteApp = $derived(this.isOwner || (this.isAdmin && this.canCreateApps))
 
   async load() {
     let data = null
@@ -42,14 +48,15 @@ class Session {
     if (data?.mode !== 'service') { this.mode = 'local'; return }
     this.mode = 'service'
     this.user = data.user
-    this.orgs = data.orgs || []
-    this.activeOrg = data.activeOrg || null
+    this.apps = data.apps || []
+    this.activeApp = data.activeApp || null
     this.appName = data.appName || 'templaitor'
     this.signup = data.signup || 'open'
+    this.canCreateApps = !!data.canCreateApps
   }
 
-  async switchOrg(id) {
-    await svc.post(`/orgs/${id}/activate`)
+  async switchApp(id) {
+    await svc.post(`/apps/${id}/activate`)
     location.hash = ''
     location.reload()
   }

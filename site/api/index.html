@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>templaitor API reference</title>
-  <meta name="description" content="Every HTTP endpoint of templaitor: the send API (/v1), the editor API (/api), sign-in (/auth) and organizations (/orgs) of the hosted service." />
+  <meta name="description" content="Every HTTP endpoint of templaitor: the send API (/v1), the editor API (/api), sign-in (/auth) and applications (/apps) of the hosted service." />
   <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -146,11 +146,15 @@
       </ul>
       <h2>Hosted service</h2>
       <ul>
+        <li><a href="#setup">Setup</a></li>
         <li><a href="#auth">Sign-in and account</a></li>
-        <li><a href="#orgs">Organizations</a></li>
+        <li><a href="#instance">Instance</a></li>
+        <li><a href="#apps">Applications</a></li>
         <li><a href="#members">Members and invitations</a></li>
         <li><a href="#smtp">SMTP</a></li>
         <li><a href="#keys">API keys</a></li>
+        <li><a href="#clients">API clients</a></li>
+        <li><a href="#oauth">Token endpoint (private_key_jwt)</a></li>
         <li><a href="#log">Send log</a></li>
         <li><a href="#get-healthz">Health check</a></li>
       </ul>
@@ -166,26 +170,27 @@
         <div>
           <h3>Send API · <code>/v1</code></h3>
           <p>Hosted service. Render and send a template for one recipient from your backend.
-            <code>Authorization: Bearer tpl_…</code> (an organization's API key, or a deployment key in project mode).</p>
+            <code>Authorization: Bearer tpl_…</code> (an application's API key, or a deployment key in project mode), or
+            <code>Bearer tplat_…</code>: an access token of an <a href="#oauth">API client</a> (<code>private_key_jwt</code>).</p>
         </div>
         <div>
           <h3>Editor API · <code>/api</code></h3>
           <p>What the visual editor calls. Locally (<code>templaitor editor</code>) it is open on <code>127.0.0.1</code>;
-            in the hosted service it needs the session cookie and acts on the active organization.</p>
+            in the hosted service it needs the session cookie and acts on the active application.</p>
         </div>
         <div>
-          <h3>Account · <code>/auth</code>, <code>/orgs</code></h3>
-          <p>Hosted service only: sign-in with an emailed code or a passkey, organizations, members, SMTP, API keys and the send log.
+          <h3>Account · <code>/auth</code>, <code>/apps</code></h3>
+          <p>Hosted service only: sign-in with an emailed code or a passkey, applications, members, SMTP, API keys and the send log.
             Session cookie.</p>
         </div>
       </div>
       <div class="note">
         <p><strong>Hosted service rules.</strong> Cookie-authenticated writes must come from the service's own origin
-          (<code>Origin</code> header), or they are rejected with <code>403</code>. Roles, from least to most:
-          <code>viewer</code> (read and render only: <code>GET</code>, plus <code>POST /api/preview</code>, <code>/api/pdf</code>,
-          <code>/api/pdf/validate</code> and <code>/api/attachment</code>), <code>editor</code> (edits templates),
-          <code>admin</code> (members, SMTP, API keys) and <code>owner</code>. In project mode the templates come from
-          the deployed repository: editor writes answer <code>403</code>.</p>
+          (<code>Origin</code> header), or they are rejected with <code>403</code>. Roles in an application:
+          <code>member</code> (the editor API: edits templates and versions, sends tests, reads the send log) and
+          <code>admin</code> (also the application's settings, members, SMTP and API keys). The <strong>owner</strong> of the
+          instance is an implicit admin of every application. In project mode the templates come from the deployed
+          repository: editor writes answer <code>403</code>.</p>
       </div>
 
       <h2 class="group" id="errors">Errors</h2>
@@ -198,7 +203,7 @@
           <tr><td><code>401</code></td><td>Missing or invalid API key, or not signed in.</td></tr>
           <tr><td><code>403</code></td><td>The role or the deployment does not allow it, or a cross-site write.</td></tr>
           <tr><td><code>404</code></td><td>Template, version, message or route not found.</td></tr>
-          <tr><td><code>409</code></td><td>Conflict: already exists, no changes since the last version, choose an organization first…</td></tr>
+          <tr><td><code>409</code></td><td>Conflict: already exists, no changes since the last version, choose an application first…</td></tr>
           <tr><td><code>413</code></td><td>Body too large (2 MB for the account and editor APIs, 40 MB for <code>/v1</code>; images 5 MB).</td></tr>
           <tr><td><code>422</code></td><td><code>data</code> does not fulfil the template's data contract, or Jinja2 failed with it.</td></tr>
           <tr><td><code>429</code></td><td>Too many sign-in attempts.</td></tr>
@@ -210,7 +215,10 @@
       <!-- ───────────────────────── Send API ───────────────────────── -->
       <h2 class="group" id="send-api">Send API</h2>
       <p>Base URL: your hosted service, e.g. <code>https://templaitor.example.com</code>. Every request carries
-        <code>Authorization: Bearer tpl_…</code>. The organization comes from the key.</p>
+        <code>Authorization: Bearer tpl_…</code> (an API key, full access) or <code>Bearer tplat_…</code> (an access token of an
+        <a href="#oauth">API client</a>, limited to its scopes: <code>send</code> for <code>/v1/send</code>, <code>render</code> for
+        <code>/v1/render</code>, <code>read</code> for messages, templates, schemas and versions; <code>403</code> without it).
+        The application comes from the key or the client.</p>
 
       <h3 id="send-messages">Messages</h3>
 
@@ -218,7 +226,7 @@
         <h4><span class="m post">POST</span> <code>/v1/send</code> <span class="auth">API key</span></h4>
         <p>Queues an email. Either a <strong>hosted template</strong> rendered with your data in the recipient's language
           (with its attachments, PDFs included), or <strong>raw</strong> HTML you rendered yourself. Delivery uses the
-          organization's SMTP and retries with backoff.</p>
+          application's SMTP and retries with backoff.</p>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Fields"><table>
           <thead><tr><th scope="col">Field</th><th scope="col">Description</th></tr></thead>
           <tbody>
@@ -230,7 +238,7 @@
             <tr><td><code>subject</code>, <code>html</code>, <code>text</code></td><td>Raw: the message. <code>text</code> defaults to a conversion of <code>html</code>.</td></tr>
             <tr><td><code>attachments</code></td><td>Raw: <code>[{ filename, content (base64) | url, contentType? }]</code>, 20 MB each.</td></tr>
             <tr><td><code>replyTo</code></td><td>Optional reply-to address.</td></tr>
-            <tr><td><code>from</code></td><td>Optional sender; must use the organization's domain.</td></tr>
+            <tr><td><code>from</code></td><td>Optional sender; must use the application's domain.</td></tr>
           </tbody>
         </table></div>
         <p>Header <code>Idempotency-Key</code> (optional): a retry with the same key returns the original message (<code>200</code>) instead of sending twice.
@@ -260,14 +268,14 @@ HTTP/1.1 202 Accepted
         <p>Delivery status of a message: <code>queued</code> · <code>sending</code> · <code>sent</code> · <code>failed</code>.</p>
 <pre tabindex="0"><code>{ "id": "6f1c…", "status": "sent", "kind": "hosted", "template": "orders/order-confirmation",
   "version": null, "locale": "es-ES", "subject": "…", "to": ["ada@example.com"], "cc": [], "bcc": [],
-  "attempts": 1, "attachments": [], "lastError": null, "smtpMessageId": "&lt;…&gt;", "purged": false,
+  "attempts": 1, "attachments": [], "sentBy": { "key": "…" }, "lastError": null, "smtpMessageId": "&lt;…&gt;", "purged": false,
   "createdAt": 1764000000000, "sentAt": 1764000001200, "nextAttemptAt": null }</code></pre>
       </section>
 
       <h3 id="send-templates">Templates</h3>
       <section class="ep" id="get-v1-templates" data-route="GET /v1/templates">
         <h4><span class="m get">GET</span> <code>/v1/templates</code> <span class="auth">API key</span></h4>
-        <p>The organization's templates.</p>
+        <p>The application's templates.</p>
 <pre tabindex="0"><code>[{ "id": "orders/order-confirmation", "format": "email", "langs": ["es", "en"] },
  { "id": "documents/invoice", "format": "pdf", "langs": ["es", "en"] }]</code></pre>
       </section>
@@ -288,7 +296,7 @@ HTTP/1.1 202 Accepted
       <!-- ───────────────────────── Editor API ───────────────────────── -->
       <h2 class="group" id="editor-api">Editor API</h2>
       <p>The API of the visual editor: local (<code>templaitor editor</code>, <code>make up</code>) or hosted (session cookie,
-        active organization). Documents are identified by <code>id</code> and <code>kind</code>: <code>template</code> (default),
+        active application). Documents are identified by <code>id</code> and <code>kind</code>: <code>template</code> (default),
         <code>component</code> or <code>layout</code> (a layout's id is its file name, e.g. <code>base.layout.mjml</code>).
         A <em>draft</em> is the unsaved source of a document: <code>{ mjml, yml, data, lang?, kind? }</code>, where <code>yml</code>
         holds the subject and messages per language and <code>data</code> the demo data (JSON5).</p>
@@ -479,15 +487,42 @@ HTTP/1.1 202 Accepted
       <h2 class="group" id="hosted">Hosted service</h2>
       <p>Account endpoints of <code>templaitor serve</code> (Docker image, Helm chart). They use the session cookie set by sign-in.</p>
 
+      <h3 id="setup">Setup</h3>
+      <p>A service with no owner starts in <strong>setup mode</strong>: it prints a setup token (valid for one hour; each
+        start of the service issues a new one) and the page <code>/setup/</code> claims the instance. Until then every other
+        path answers <code>503 { "error": "…", "setup": true }</code> (or redirects pages to <code>/setup/</code>), except
+        <code>/healthz</code> and the send API (<code>/v1/*</code>), so an upgraded installation keeps sending.
+        <code>owner</code> / <code>TEMPLAITOR_OWNER</code> in the configuration names the owner without the page.</p>
+      <section class="ep" id="get-setup-status" data-route="GET /setup/status">
+        <h4><span class="m get">GET</span> <code>/setup/status</code></h4>
+        <p><code>{ "setup": true, "appName": "templaitor", "smtpFromConfig": false }</code> in setup mode, <code>{ "setup": false }</code>
+          once the instance has an owner. <code>smtpFromConfig</code>: the system SMTP comes from the configuration, so the form does not ask for one.</p>
+      </section>
+      <section class="ep" id="post-setup-start" data-route="POST /setup/start">
+        <h4><span class="m post">POST</span> <code>/setup/start</code></h4>
+        <p><code>{ token, email, smtp: { host, port, security, user, password, from } }</code> (<code>security</code>:
+          <code>starttls</code> · <code>tls</code> · <code>none</code>; no <code>smtp</code> when it comes from the configuration).
+          Sends a 6-digit code to <code>email</code> <em>through that SMTP</em>, which proves that it works → <code>{ "ok": true, "email": "…" }</code>.
+          Nothing is stored until the code is verified. <code>403</code>: wrong or expired token · <code>400</code>: invalid data or
+          the SMTP could not send · <code>409</code>: the instance already has an owner.</p>
+      </section>
+      <section class="ep" id="post-setup-verify" data-route="POST /setup/verify">
+        <h4><span class="m post">POST</span> <code>/setup/verify</code></h4>
+        <p><code>{ token, code }</code> (10 minutes, 5 attempts). Creates the owner (or makes the existing user with that email
+          the owner), stores the SMTP as the system SMTP (its password encrypted with <code>secret</code>), ends setup mode and
+          signs the owner in (session cookie) → <code>{ "ok": true }</code>.</p>
+      </section>
+
       <h3 id="auth">Sign-in and account</h3>
       <section class="ep" id="get-auth-session" data-route="GET /auth/session">
         <h4><span class="m get">GET</span> <code>/auth/session</code></h4>
         <p>The current session. Signed out: <code>{ mode: "service", user: null, signup, appName }</code>.
           (The local editor has no such route: that is how the editor tells both apart.)</p>
 <pre tabindex="0"><code>{ "mode": "service", "appName": "templaitor",
-  "user": { "id": "…", "email": "ada@example.com", "name": "Ada", "passkeys": 1 },
-  "orgs": [{ "id": "…", "slug": "acme", "name": "Acme", "role": "owner", "storage": "fs", "mapped": false }],
-  "activeOrg": { "id": "…", "slug": "acme", … } }</code></pre>
+  "user": { "id": "…", "email": "ada@example.com", "name": "Ada", "passkeys": 1, "owner": false },
+  "canCreateApps": false,
+  "apps": [{ "id": "…", "slug": "acme", "name": "Acme", "role": "admin", "storage": "fs", "mapped": false }],
+  "activeApp": { "id": "…", "slug": "acme", … } }</code></pre>
       </section>
 
       <section class="ep" id="post-auth-code" data-route="POST /auth/code">
@@ -547,116 +582,225 @@ HTTP/1.1 202 Accepted
         <p>Updates the profile: <code>{ name }</code> (80 characters at most).</p>
       </section>
 
-      <h3 id="orgs">Organizations</h3>
-      <p>An organization view is <code>{ id, slug, name, role, storage, mapped, project?, readOnly? }</code>.</p>
-      <section class="ep" id="get-orgs" data-route="GET /orgs">
-        <h4><span class="m get">GET</span> <code>/orgs</code></h4>
-        <p>The organizations of the signed-in user.</p>
+      <h3 id="instance">Instance</h3>
+      <p>The owner's settings of the whole templaitor. The instance view is
+        <code>{ owner: { id, email, name }, appCreation, apps: [{ id, slug, name, members, created_at }] }</code>.</p>
+      <section class="ep" id="get-instance" data-route="GET /instance">
+        <h4><span class="m get">GET</span> <code>/instance</code> <span class="auth">owner</span></h4>
+        <p>The instance view.</p>
       </section>
 
-      <section class="ep" id="post-orgs" data-route="POST /orgs">
-        <h4><span class="m post">POST</span> <code>/orgs</code></h4>
-        <p>Creates an organization and makes it active: <code>{ name, slug?, starter? }</code> (<code>starter</code>:
-          <code>demo</code> for the example templates, <code>blank</code> otherwise). <code>403</code> in project mode.</p>
+      <section class="ep" id="patch-instance" data-route="PATCH /instance">
+        <h4><span class="m patch">PATCH</span> <code>/instance</code> <span class="auth">owner</span></h4>
+        <p>Changes the settings: <code>{ appCreation }</code>: who creates applications, <code>owner</code> (default) or
+          <code>anyone</code> signed in (they become the admin of the applications they create, and may delete them).</p>
       </section>
 
-      <section class="ep" id="get-orgs-id" data-route="GET /orgs/:id">
-        <h4><span class="m get">GET</span> <code>/orgs/:id</code></h4>
-        <p>An organization; admins also get its <code>smtp</code> settings.</p>
+      <section class="ep" id="post-instance-owner" data-route="POST /instance/owner">
+        <h4><span class="m post">POST</span> <code>/instance/owner</code> <span class="auth">owner</span></h4>
+        <p>Hands the ownership over: <code>{ email }</code> of someone who already has an account (<code>404</code> otherwise).
+          The previous owner keeps only their application memberships. From the server,
+          <code>templaitor owner --email …</code> does the same (recovery when the owner's email is gone).</p>
       </section>
 
-      <section class="ep" id="patch-orgs-id" data-route="PATCH /orgs/:id">
-        <h4><span class="m patch">PATCH</span> <code>/orgs/:id</code> <span class="auth">admin</span></h4>
+      <h3 id="apps">Applications</h3>
+      <p>An application view is <code>{ id, slug, name, role, storage, mapped, project?, readOnly? }</code>.</p>
+      <p>Applications were called organizations before: <code>/orgs/*</code> still answers as a deprecated alias of
+        <code>/apps/*</code> (with <code>Deprecation</code> and <code>Link</code> headers) and will be removed in a later release.</p>
+      <section class="ep" id="get-apps" data-route="GET /apps">
+        <h4><span class="m get">GET</span> <code>/apps</code></h4>
+        <p>The applications of the signed-in user (every application, as an admin, for the owner).</p>
+      </section>
+
+      <section class="ep" id="post-apps" data-route="POST /apps">
+        <h4><span class="m post">POST</span> <code>/apps</code></h4>
+        <p>Creates an application and makes it active: <code>{ name, slug?, starter? }</code> (<code>starter</code>:
+          <code>demo</code> for the example templates, <code>blank</code> otherwise). The creator becomes its admin.
+          <code>403</code> in project mode, and for anyone but the owner unless <code>appCreation</code> is <code>anyone</code>.</p>
+      </section>
+
+      <section class="ep" id="get-apps-id" data-route="GET /apps/:id">
+        <h4><span class="m get">GET</span> <code>/apps/:id</code></h4>
+        <p>An application; admins also get its <code>smtp</code> settings.</p>
+      </section>
+
+      <section class="ep" id="patch-apps-id" data-route="PATCH /apps/:id">
+        <h4><span class="m patch">PATCH</span> <code>/apps/:id</code> <span class="auth">admin</span></h4>
         <p>Renames it: <code>{ name }</code>.</p>
       </section>
 
-      <section class="ep" id="delete-orgs-id" data-route="DELETE /orgs/:id">
-        <h4><span class="m delete">DELETE</span> <code>/orgs/:id</code> <span class="auth">owner</span></h4>
-        <p>Deletes the organization and its templates: <code>{ confirm: "&lt;slug&gt;" }</code>.</p>
+      <section class="ep" id="delete-apps-id" data-route="DELETE /apps/:id">
+        <h4><span class="m delete">DELETE</span> <code>/apps/:id</code> <span class="auth">owner</span></h4>
+        <p>Deletes the application and its templates: <code>{ confirm: "&lt;slug&gt;" }</code>. Its admins may too when
+          <code>appCreation</code> is <code>anyone</code>.</p>
       </section>
 
-      <section class="ep" id="post-orgs-id-activate" data-route="POST /orgs/:id/activate">
-        <h4><span class="m post">POST</span> <code>/orgs/:id/activate</code></h4>
-        <p>Makes it the session's active organization (the one the editor API acts on).</p>
+      <section class="ep" id="post-apps-id-activate" data-route="POST /apps/:id/activate">
+        <h4><span class="m post">POST</span> <code>/apps/:id/activate</code></h4>
+        <p>Makes it the session's active application (the one the editor API acts on).</p>
       </section>
 
       <h3 id="members">Members and invitations</h3>
-      <section class="ep" id="get-orgs-id-members" data-route="GET /orgs/:id/members">
-        <h4><span class="m get">GET</span> <code>/orgs/:id/members</code></h4>
+      <section class="ep" id="get-apps-id-members" data-route="GET /apps/:id/members">
+        <h4><span class="m get">GET</span> <code>/apps/:id/members</code></h4>
         <p><code>{ members, invitations }</code> (pending invitations only for admins).</p>
       </section>
 
-      <section class="ep" id="post-orgs-id-invitations" data-route="POST /orgs/:id/invitations">
-        <h4><span class="m post">POST</span> <code>/orgs/:id/invitations</code> <span class="auth">admin</span></h4>
-        <p>Invites someone by email: <code>{ email, role? }</code> (<code>editor</code> by default; only an owner grants <code>owner</code>).
+      <section class="ep" id="post-apps-id-invitations" data-route="POST /apps/:id/invitations">
+        <h4><span class="m post">POST</span> <code>/apps/:id/invitations</code> <span class="auth">admin</span></h4>
+        <p>Invites someone by email: <code>{ email, role? }</code> (<code>member</code> by default, or <code>admin</code>).
           Sends the invitation email.</p>
       </section>
 
-      <section class="ep" id="delete-orgs-id-invitations-iid" data-route="DELETE /orgs/:id/invitations/:iid">
-        <h4><span class="m delete">DELETE</span> <code>/orgs/:id/invitations/:iid</code> <span class="auth">admin</span></h4>
+      <section class="ep" id="delete-apps-id-invitations-iid" data-route="DELETE /apps/:id/invitations/:iid">
+        <h4><span class="m delete">DELETE</span> <code>/apps/:id/invitations/:iid</code> <span class="auth">admin</span></h4>
         <p>Cancels an invitation.</p>
       </section>
 
-      <section class="ep" id="patch-orgs-id-members-uid" data-route="PATCH /orgs/:id/members/:uid">
-        <h4><span class="m patch">PATCH</span> <code>/orgs/:id/members/:uid</code> <span class="auth">admin</span></h4>
-        <p>Changes a member's role: <code>{ role }</code>. The organization always keeps at least one owner.</p>
+      <section class="ep" id="patch-apps-id-members-uid" data-route="PATCH /apps/:id/members/:uid">
+        <h4><span class="m patch">PATCH</span> <code>/apps/:id/members/:uid</code> <span class="auth">admin</span></h4>
+        <p>Changes a member's role: <code>{ role }</code>: <code>member</code> or <code>admin</code>.</p>
       </section>
 
-      <section class="ep" id="delete-orgs-id-members-uid" data-route="DELETE /orgs/:id/members/:uid">
-        <h4><span class="m delete">DELETE</span> <code>/orgs/:id/members/:uid</code></h4>
-        <p>Removes a member (admin), or leaves the organization (yourself).</p>
+      <section class="ep" id="delete-apps-id-members-uid" data-route="DELETE /apps/:id/members/:uid">
+        <h4><span class="m delete">DELETE</span> <code>/apps/:id/members/:uid</code></h4>
+        <p>Removes a member (admin), or leaves the application (yourself).</p>
       </section>
 
       <h3 id="smtp">SMTP</h3>
-      <section class="ep" id="get-orgs-id-smtp" data-route="GET /orgs/:id/smtp">
-        <h4><span class="m get">GET</span> <code>/orgs/:id/smtp</code> <span class="auth">admin</span></h4>
-        <p>The organization's SMTP. The password is never returned.</p>
+      <section class="ep" id="get-apps-id-smtp" data-route="GET /apps/:id/smtp">
+        <h4><span class="m get">GET</span> <code>/apps/:id/smtp</code> <span class="auth">admin</span></h4>
+        <p>The application's SMTP. The password is never returned.</p>
 <pre tabindex="0"><code>{ "host": "smtp.example.com", "port": 587, "secure": false, "user": "apikey", "from": "Acme &lt;no-reply@acme.com&gt;", "hasPassword": true }</code></pre>
       </section>
 
-      <section class="ep" id="put-orgs-id-smtp" data-route="PUT /orgs/:id/smtp">
-        <h4><span class="m put">PUT</span> <code>/orgs/:id/smtp</code> <span class="auth">admin</span></h4>
+      <section class="ep" id="put-apps-id-smtp" data-route="PUT /apps/:id/smtp">
+        <h4><span class="m put">PUT</span> <code>/apps/:id/smtp</code> <span class="auth">admin</span></h4>
         <p>Sets it: <code>{ host, port?, secure?, user?, password?, from? }</code>. Omit <code>password</code> to keep the stored one
           (it is stored encrypted); an empty <code>host</code> removes the SMTP.</p>
       </section>
 
-      <section class="ep" id="post-orgs-id-smtp-test" data-route="POST /orgs/:id/smtp/test">
-        <h4><span class="m post">POST</span> <code>/orgs/:id/smtp/test</code> <span class="auth">admin</span></h4>
+      <section class="ep" id="post-apps-id-smtp-test" data-route="POST /apps/:id/smtp/test">
+        <h4><span class="m post">POST</span> <code>/apps/:id/smtp/test</code> <span class="auth">admin</span></h4>
         <p>Queues a test email to <code>to</code> (default: you). Returns the message, as in the send log.</p>
       </section>
 
       <h3 id="keys">API keys</h3>
-      <section class="ep" id="get-orgs-id-keys" data-route="GET /orgs/:id/keys">
-        <h4><span class="m get">GET</span> <code>/orgs/:id/keys</code> <span class="auth">admin</span></h4>
-        <p>The organization's API keys (name, prefix, creation and last use; never the key).</p>
+      <section class="ep" id="get-apps-id-keys" data-route="GET /apps/:id/keys">
+        <h4><span class="m get">GET</span> <code>/apps/:id/keys</code> <span class="auth">admin</span></h4>
+        <p>The application's API keys (name, prefix, creation and last use; never the key).</p>
       </section>
 
-      <section class="ep" id="post-orgs-id-keys" data-route="POST /orgs/:id/keys">
-        <h4><span class="m post">POST</span> <code>/orgs/:id/keys</code> <span class="auth">admin</span></h4>
+      <section class="ep" id="post-apps-id-keys" data-route="POST /apps/:id/keys">
+        <h4><span class="m post">POST</span> <code>/apps/:id/keys</code> <span class="auth">admin</span></h4>
         <p>Creates a key: <code>{ name? }</code>. The answer carries <code>key</code> (<code>tpl_…</code>): it is shown only once.</p>
       </section>
 
-      <section class="ep" id="delete-orgs-id-keys-kid" data-route="DELETE /orgs/:id/keys/:kid">
-        <h4><span class="m delete">DELETE</span> <code>/orgs/:id/keys/:kid</code> <span class="auth">admin</span></h4>
+      <section class="ep" id="delete-apps-id-keys-kid" data-route="DELETE /apps/:id/keys/:kid">
+        <h4><span class="m delete">DELETE</span> <code>/apps/:id/keys/:kid</code> <span class="auth">admin</span></h4>
         <p>Revokes a key.</p>
       </section>
 
+      <h3 id="clients">API clients</h3>
+      <p>API clients authenticate with <code>private_key_jwt</code> instead of a shared secret: templaitor stores only their
+        <strong>public</strong> keys. A client view is
+        <code>{ id, name, scopes, jwksUri, enabled, keys: [{ id, kid, kty, alg, createdAt }], createdAt, lastUsedAt }</code>;
+        <code>id</code> is the <code>client_id</code> (<code>tplc_…</code>). Keys are PEM public keys (<code>-----BEGIN PUBLIC KEY-----</code>)
+        or JWKs: RSA of 2048 bits or more (RS256, PS256), EC P-256 (ES256) or Ed25519 (EdDSA). Private and symmetric keys are refused.</p>
+      <section class="ep" id="get-apps-id-clients" data-route="GET /apps/:id/clients">
+        <h4><span class="m get">GET</span> <code>/apps/:id/clients</code> <span class="auth">admin</span></h4>
+        <p>The application's API clients.</p>
+      </section>
+
+      <section class="ep" id="post-apps-id-clients" data-route="POST /apps/:id/clients">
+        <h4><span class="m post">POST</span> <code>/apps/:id/clients</code> <span class="auth">admin</span></h4>
+        <p>Registers a client: <code>{ name, scopes?, keys?: [pem | jwk], jwksUri? }</code> → <code>201</code> with the client.
+          <code>scopes</code>: <code>send</code>, <code>render</code>, <code>read</code> (all by default). Either <code>keys</code> or an
+          <code>https</code> <code>jwksUri</code> (fetched through the SSRF guard, cached, and fetched again when an assertion names an
+          unknown <code>kid</code>, at most once a minute).</p>
+<pre tabindex="0"><code>curl https://templaitor.example.com/apps/APP_ID/clients \
+  -b "tpl_session=…" -H "Origin: https://templaitor.example.com" -H "Content-Type: application/json" \
+  -d '{"name": "billing backend", "scopes": ["send"], "keys": ["-----BEGIN PUBLIC KEY-----\n…"]}'</code></pre>
+      </section>
+
+      <section class="ep" id="get-apps-id-clients-cid" data-route="GET /apps/:id/clients/:cid">
+        <h4><span class="m get">GET</span> <code>/apps/:id/clients/:cid</code> <span class="auth">admin</span></h4>
+        <p>One client.</p>
+      </section>
+
+      <section class="ep" id="patch-apps-id-clients-cid" data-route="PATCH /apps/:id/clients/:cid">
+        <h4><span class="m patch">PATCH</span> <code>/apps/:id/clients/:cid</code> <span class="auth">admin</span></h4>
+        <p>Changes <code>{ name?, scopes?, jwksUri?, enabled? }</code>. Disabling it, or changing its scopes or <code>jwksUri</code>,
+          revokes the access tokens it holds.</p>
+      </section>
+
+      <section class="ep" id="delete-apps-id-clients-cid" data-route="DELETE /apps/:id/clients/:cid">
+        <h4><span class="m delete">DELETE</span> <code>/apps/:id/clients/:cid</code> <span class="auth">admin</span></h4>
+        <p>Deletes the client, its keys and its access tokens.</p>
+      </section>
+
+      <section class="ep" id="post-apps-id-clients-cid-keys" data-route="POST /apps/:id/clients/:cid/keys">
+        <h4><span class="m post">POST</span> <code>/apps/:id/clients/:cid/keys</code> <span class="auth">admin</span></h4>
+        <p>Adds a public key: <code>{ key }</code> (PEM or JWK; its <code>kid</code>, or the JWK thumbprint). For rotation: add the
+          new key, switch the client to it, then remove the old one. <code>409</code> for a client with a <code>jwksUri</code>.</p>
+      </section>
+
+      <section class="ep" id="delete-apps-id-clients-cid-keys-kid" data-route="DELETE /apps/:id/clients/:cid/keys/:kid">
+        <h4><span class="m delete">DELETE</span> <code>/apps/:id/clients/:cid/keys/:kid</code> <span class="auth">admin</span></h4>
+        <p>Removes a key (by the <code>id</code> of the client view's <code>keys</code>). The last key stays (<code>409</code>).</p>
+      </section>
+
+      <h3 id="oauth">Token endpoint (<code>private_key_jwt</code>)</h3>
+      <p>OAuth 2.0 client credentials with a JWT client assertion (RFC 7523, OpenID Connect Core §9). The client signs an assertion
+        with its private key: header <code>alg</code> (RS256, PS256, ES256 or EdDSA; never <code>none</code> or HMAC) and <code>kid</code>;
+        claims <code>iss</code> = <code>sub</code> = its <code>client_id</code>, <code>aud</code> = the token endpoint URL,
+        <code>exp</code> at most 5 minutes ahead, a unique <code>jti</code> (each assertion works once).</p>
+      <section class="ep" id="post-oauth-token" data-route="POST /oauth/token">
+        <h4><span class="m post">POST</span> <code>/oauth/token</code></h4>
+        <p>Form (<code>application/x-www-form-urlencoded</code>, or JSON): <code>grant_type=client_credentials</code>,
+          <code>client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer</code>, <code>client_assertion</code>, and
+          optionally <code>scope</code> (a subset of the client's). Answers
+          <code>{ access_token, token_type: "Bearer", expires_in: 900, scope }</code>; the token works on <code>/v1/*</code> for 15 minutes.
+          Errors in the RFC 6749 shape: <code>401 invalid_client</code> (any failed check; the server log says which),
+          <code>400 invalid_scope</code>, <code>400 unsupported_grant_type</code>, <code>429 slow_down</code>.</p>
+<pre tabindex="0"><code>// Node, with jose
+import { SignJWT, importPKCS8 } from 'jose'
+const key = await importPKCS8(process.env.TEMPLAITOR_PRIVATE_KEY, 'ES256')
+const assertion = await new SignJWT({ jti: crypto.randomUUID() })
+  .setProtectedHeader({ alg: 'ES256', kid: 'KID' })
+  .setIssuer('tplc_…').setSubject('tplc_…')
+  .setAudience('https://templaitor.example.com/oauth/token')
+  .setIssuedAt().setExpirationTime('2m').sign(key)
+const res = await fetch('https://templaitor.example.com/oauth/token', {
+  method: 'POST',
+  body: new URLSearchParams({ grant_type: 'client_credentials',
+    client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer', client_assertion: assertion }),
+})
+const { access_token } = await res.json() // → Authorization: Bearer tplat_… on /v1/*</code></pre>
+      </section>
+
+      <section class="ep" id="get-well-known-oauth-authorization-server" data-route="GET /.well-known/oauth-authorization-server">
+        <h4><span class="m get">GET</span> <code>/.well-known/oauth-authorization-server</code></h4>
+        <p>Authorization server metadata (RFC 8414): <code>issuer</code>, <code>token_endpoint</code>, the supported grant, auth method,
+          signing algorithms and scopes.</p>
+      </section>
+
       <h3 id="log">Send log</h3>
-      <section class="ep" id="get-orgs-id-messages" data-route="GET /orgs/:id/messages">
-        <h4><span class="m get">GET</span> <code>/orgs/:id/messages?limit=&amp;before=&amp;status=</code></h4>
-        <p>Messages sent by the organization, newest first (<code>before</code>: a <code>createdAt</code> for paging;
+      <section class="ep" id="get-apps-id-messages" data-route="GET /apps/:id/messages">
+        <h4><span class="m get">GET</span> <code>/apps/:id/messages?limit=&amp;before=&amp;status=</code></h4>
+        <p>Messages sent by the application, newest first (<code>before</code>: a <code>createdAt</code> for paging;
           <code>status</code>: <code>queued</code> · <code>sending</code> · <code>sent</code> · <code>failed</code>).</p>
       </section>
 
-      <section class="ep" id="get-orgs-id-messages-mid" data-route="GET /orgs/:id/messages/:mid">
-        <h4><span class="m get">GET</span> <code>/orgs/:id/messages/:mid</code></h4>
+      <section class="ep" id="get-apps-id-messages-mid" data-route="GET /apps/:id/messages/:mid">
+        <h4><span class="m get">GET</span> <code>/apps/:id/messages/:mid</code></h4>
         <p>One message with its <code>html</code> and <code>text</code> (until the retention period purges them).</p>
       </section>
 
       <h3 id="health">Health check</h3>
       <section class="ep" id="get-healthz" data-route="GET /healthz">
         <h4><span class="m get">GET</span> <code>/healthz</code></h4>
-        <p>Liveness probe → <code>{ "ok": true }</code>.</p>
+        <p>Liveness probe → <code>{ "ok": true }</code> (<code>{ "ok": true, "setup": true }</code> in setup mode).</p>
       </section>
     </main>
   </div>

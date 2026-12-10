@@ -1,14 +1,17 @@
-// Hosted service: login, organizations, roles, org-scoped editor API, send API and storage drivers.
+// Hosted service: login, applications, roles, app-scoped editor API, send API and storage drivers.
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
+import nodeCrypto from 'node:crypto'
 import { loadServiceConfig } from '../src/service/config.js'
-import { createApp } from '../src/service/app.js'
+import { createService } from '../src/service/app.js'
 import { isPrivateAddress, safeFetch } from '../src/service/netguard.js'
-import { encrypt, decrypt } from '../src/service/crypto.js'
+import { encrypt, decrypt, hashToken } from '../src/service/crypto.js'
+import { MIGRATIONS } from '../src/service/db/migrations.js'
+import { SignJWT, UnsecuredJWT, exportJWK, exportPKCS8, exportSPKI, generateKeyPair } from 'jose'
 import { listEngines, setPdfSandbox, closePdfBrowser } from '../src/engine/pdf.js'
 
 const SECRET = 'test-secret-0123456789-0123456789-abcdef'
@@ -54,13 +57,32 @@ async function startService(overrides = {}, pgAdminUrl = null) {
   const server = http.createServer()
   await new Promise(r => server.listen(0, '127.0.0.1', r))
   const baseUrl = `http://127.0.0.1:${server.address().port}`
-  const config = loadServiceConfig({ cwd: dataDir, env: {}, overrides: { secret: SECRET, dataDir, baseUrl, ...overrides } })
-  const app = await createApp(config, { transportFactory, mailTransportFactory: () => ({ sendMail: async () => ({}) }), log: process.env.DEBUG_SVC ? console.log : null })
-  server.on('request', app.handler)
+  const config = loadServiceConfig({ cwd: dataDir, env: {}, overrides: { secret: SECRET, dataDir, baseUrl, owner: 'owner@example.com', trustProxy: true, ...overrides } })
+  // service emails (codes, invitations): recorded with the SMTP they went through; host down.example.com fails
+  const mails = []
+  const mailTransportFactory = (smtp) => ({
+    sendMail: async (msg) => {
+      if (smtp?.host === 'down.example.com') throw new Error('connect ECONNREFUSED down.example.com:587')
+      mails.push({ ...msg, smtp })
+      return {}
+    },
+  })
+  // jwks_uri of API clients: served from this map (tests put JWKS in it); counts the fetches
+  const jwks = new Map()
+  const jwksFetches = []
+  const jwksFetch = async (url) => {
+    jwksFetches.push(url)
+    if (!jwks.has(url)) throw new Error(`no JWKS at ${url}`)
+    return structuredClone(jwks.get(url))
+  }
+  const service = await createService(config, { transportFactory, mailTransportFactory, jwksFetch, jwksRefreshMs: 0, log: process.env.DEBUG_SVC ? console.log : null })
+  // self-service: anyone signed in creates applications (the owner-only default is tested on its own)
+  if (!await service.setup.needsSetup()) await service.repo.setSetting('appCreation', 'anyone')
+  server.on('request', service.handler)
   return {
-    app, baseUrl, sent, config,
+    service, baseUrl, sent, mails, config, jwks, jwksFetches,
     failWith: (e) => { failNext = e },
-    async close() { await app.close(); await new Promise(r => server.close(r)); await pgDb?.drop() },
+    async close() { await service.close(); await new Promise(r => server.close(r)); await pgDb?.drop() },
   }
 }
 
@@ -93,11 +115,18 @@ function client(svc) {
     put: (u, b = {}, h) => call('PUT', u, b, h),
     patch: (u, b = {}, h) => call('PATCH', u, b, h),
     del: (u, b = {}, h) => call('DELETE', u, b, h),
+    /** A page as the browser gets it (no redirects followed) */
+    async page(url) {
+      const res = await fetch(svc.baseUrl + url, { redirect: 'manual', headers: { Cookie: Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ') } })
+      return { status: res.status, location: res.headers.get('location'), type: res.headers.get('content-type') || '', text: await res.text() }
+    },
     async login(email) {
-      assert.equal((await call('POST', '/auth/code', { email })).status, 200)
-      const mail = svc.app.mailer.outbox.findLast(m => m.to === email)
+      // (each sign-in from its own address: the per-IP limit of sign-in codes is not what these tests check)
+      const ip = { 'X-Forwarded-For': `10.0.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` }
+      assert.equal((await call('POST', '/auth/code', { email }, ip)).status, 200)
+      const mail = svc.service.mailer.outbox.findLast(m => m.to === email)
       const code = mail.text.match(/\b(\d{6})\b/)[1]
-      const r = await call('POST', '/auth/code/verify', { email, code })
+      const r = await call('POST', '/auth/code/verify', { email, code }, ip)
       assert.equal(r.status, 200, JSON.stringify(r.data))
     },
   }
@@ -117,81 +146,308 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     const fifth = await c.post('/auth/code/verify', { email: 'wrong@example.com', code: '000000x' })
     assert.match(fifth.data.error, /request a new one/)
     // even the right code is refused after 5 attempts
-    const code = svc.app.mailer.outbox.findLast(m => m.to === 'wrong@example.com').text.match(/\b(\d{6})\b/)[1]
+    const code = svc.service.mailer.outbox.findLast(m => m.to === 'wrong@example.com').text.match(/\b(\d{6})\b/)[1]
     assert.equal((await c.post('/auth/code/verify', { email: 'wrong@example.com', code })).status, 400)
 
     await c.login('ada@example.com')
     const s = (await c.get('/auth/session')).data
     assert.equal(s.user.email, 'ada@example.com')
-    assert.deepEqual(s.orgs, [])
-    assert.equal((await c.get('/api/templates')).status, 409) // no organization yet
+    assert.deepEqual(s.apps, [])
+    assert.equal((await c.get('/api/templates')).status, 409) // no application yet
     await c.post('/auth/logout')
     assert.equal((await c.get('/auth/session')).data.user, null)
   })
 
-  test(`service (${driver}): organizations, org-scoped editor, roles and CSRF`, async () => {
+  test(`service (${driver}): applications, app-scoped editor, roles and CSRF`, async () => {
     const ada = client(svc)
     await ada.login('ada@example.com')
-    const org = (await ada.post('/orgs', { name: 'Acme Corp', starter: 'demo' })).data
-    assert.equal(org.slug, 'acme-corp')
-    assert.equal(org.role, 'owner')
+    const app = (await ada.post('/apps', { name: 'Acme Corp', starter: 'demo' })).data
+    assert.equal(app.slug, 'acme-corp')
+    assert.equal(app.role, 'admin')
     const tpls = (await ada.get('/api/templates')).data
     assert.ok(tpls.some(t => t.id === 'orders/order-confirmation'))
-    const blank = (await ada.post('/orgs', { name: 'Acme Corp' })).data
+    const blank = (await ada.post('/apps', { name: 'Acme Corp' })).data
     assert.equal(blank.slug, 'acme-corp-2')
     assert.deepEqual((await ada.get('/api/templates')).data.map(t => t.id), ['general/welcome'])
-    await ada.post(`/orgs/${org.id}/activate`)
+    await ada.post(`/apps/${app.id}/activate`)
 
     // cross-site writes are blocked
-    assert.equal((await ada.post('/orgs', { name: 'x' }, { Origin: 'https://evil.example' })).status, 403)
+    assert.equal((await ada.post('/apps', { name: 'x' }, { Origin: 'https://evil.example' })).status, 403)
 
-    // invite a viewer: read and preview, no writes
-    const inv = await ada.post(`/orgs/${org.id}/invitations`, { email: 'bob@example.com', role: 'viewer' })
+    // roles are member and admin (viewer, editor and owner are gone)
+    assert.equal((await ada.post(`/apps/${app.id}/invitations`, { email: 'bob@example.com', role: 'viewer' })).status, 400)
+    // invite a member: edits templates, no application settings
+    const inv = await ada.post(`/apps/${app.id}/invitations`, { email: 'bob@example.com' })
+    assert.equal(inv.data.role, 'member')
     assert.equal(inv.status, 200)
-    assert.match(svc.app.mailer.outbox.findLast(m => m.to === 'bob@example.com').subject, /invited you to Acme Corp/)
+    assert.match(svc.service.mailer.outbox.findLast(m => m.to === 'bob@example.com').subject, /invited you to Acme Corp/)
     const bob = client(svc)
     await bob.login('bob@example.com')
     const bs = (await bob.get('/auth/session')).data
-    assert.equal(bs.activeOrg.slug, 'acme-corp')
-    assert.equal(bs.activeOrg.role, 'viewer')
+    assert.equal(bs.activeApp.slug, 'acme-corp')
+    assert.equal(bs.activeApp.role, 'member')
+    assert.equal(bs.user.owner, false)
     const tpl = (await bob.get('/api/template?id=orders/order-confirmation')).data
     assert.equal((await bob.post('/api/preview', { ...tpl, lang: 'en', mode: 'preview' })).status, 200)
-    assert.equal((await bob.put('/api/template', { ...tpl, mjml: `${tpl.mjml}\n` })).status, 403)
-    assert.equal((await bob.get(`/orgs/${org.id}/keys`)).status, 403)
-    assert.equal((await bob.get(`/orgs/${blank.id}`)).status, 404) // not a member
-
-    // promote to editor → can write
-    const members = (await ada.get(`/orgs/${org.id}/members`)).data.members
-    const bobId = members.find(m => m.email === 'bob@example.com').id
-    assert.equal((await ada.patch(`/orgs/${org.id}/members/${bobId}`, { role: 'editor' })).status, 200)
     assert.equal((await bob.put('/api/template', { ...tpl, mjml: tpl.mjml.replace('layout:', '# edited\nlayout:') })).status, 200)
-    // the last owner cannot leave
+    assert.equal((await bob.get(`/apps/${app.id}/keys`)).status, 403)
+    assert.equal((await bob.patch(`/apps/${app.id}`, { name: 'Mine' })).status, 403)
+    assert.equal((await bob.get(`/apps/${blank.id}`)).status, 404) // not a member
+    const members = (await ada.get(`/apps/${app.id}/members`)).data.members
+    const bobId = members.find(m => m.email === 'bob@example.com').id
     const adaId = members.find(m => m.email === 'ada@example.com').id
-    assert.equal((await ada.del(`/orgs/${org.id}/members/${adaId}`)).status, 409)
-    // an editor cannot grant roles
-    assert.equal((await bob.patch(`/orgs/${org.id}/members/${adaId}`, { role: 'viewer' })).status, 403)
+    // a member cannot change roles
+    assert.equal((await bob.patch(`/apps/${app.id}/members/${adaId}`, { role: 'member' })).status, 403)
+
+    // promote to admin → application settings
+    assert.equal((await ada.patch(`/apps/${app.id}/members/${bobId}`, { role: 'owner' })).status, 400)
+    assert.equal((await ada.patch(`/apps/${app.id}/members/${bobId}`, { role: 'admin' })).status, 200)
+    assert.equal((await bob.get(`/apps/${app.id}/keys`)).status, 200)
+    // and back; members leave on their own
+    assert.equal((await bob.patch(`/apps/${app.id}/members/${bobId}`, { role: 'member' })).status, 200)
+    assert.equal((await bob.get(`/apps/${app.id}/keys`)).status, 403)
+    assert.equal((await bob.del(`/apps/${app.id}/members/${adaId}`)).status, 403)
+    assert.equal((await bob.del(`/apps/${app.id}/members/${bobId}`)).status, 200)
+    assert.equal((await bob.get(`/apps/${app.id}`)).status, 404)
+  })
+
+  test(`service (${driver}): the instance owner administers every application; app-creation policy; ownership transfer`, async () => {
+    const ada = client(svc)
+    await ada.login('ada@example.com')
+    const own = client(svc)
+    await own.login('owner@example.com')
+    const theirs = (await ada.post('/apps', { name: 'Ada Labs' })).data
+    let s = (await own.get('/auth/session')).data
+    assert.equal(s.user.owner, true)
+    assert.equal(s.canCreateApps, true)
+    // every application, as an admin, without a membership
+    assert.ok(s.apps.length >= 1 && s.apps.every(a => a.role === 'admin'))
+    assert.equal((await own.get(`/apps/${theirs.id}/keys`)).status, 200)
+    assert.equal((await own.post(`/apps/${theirs.id}/activate`)).status, 200)
+    assert.deepEqual((await own.get('/api/templates')).data.map(t => t.id), ['general/welcome'])
+    assert.ok(!(await own.get(`/apps/${theirs.id}/members`)).data.members.some(m => m.email === 'owner@example.com'))
+
+    // instance settings: owner only
+    assert.equal((await ada.get('/instance')).status, 403)
+    assert.equal((await ada.patch('/instance', { appCreation: 'anyone' })).status, 403)
+    assert.equal((await own.patch('/instance', { appCreation: 'everyone' })).status, 400)
+    const inst = (await own.patch('/instance', { appCreation: 'owner' })).data
+    assert.equal(inst.appCreation, 'owner')
+    assert.equal(inst.owner.email, 'owner@example.com')
+    assert.equal(inst.apps.find(a => a.id === theirs.id).members, 1)
+    // owner-only creation: others neither create nor delete applications
+    assert.equal((await ada.get('/auth/session')).data.canCreateApps, false)
+    assert.match((await ada.post('/apps', { name: 'Nope' })).data.error, /Only the owner/)
+    assert.equal((await ada.del(`/apps/${theirs.id}`, { confirm: theirs.slug })).status, 403)
+    const made = (await own.post('/apps', { name: 'Owned' })).data
+    assert.equal(made.role, 'admin')
+    assert.equal((await own.del(`/apps/${made.id}`, { confirm: made.slug })).status, 200)
+    // self-service again: admins delete their applications
+    await own.patch('/instance', { appCreation: 'anyone' })
+    const temp = (await ada.post('/apps', { name: 'Temp' })).data
+    assert.equal((await ada.del(`/apps/${temp.id}`, { confirm: temp.slug })).status, 200)
+
+    // ownership transfer: to an existing account only
+    assert.equal((await own.post('/instance/owner', { email: 'nobody@example.com' })).status, 404)
+    assert.equal((await own.post('/instance/owner', { email: 'owner@example.com' })).status, 409)
+    assert.equal((await ada.post('/instance/owner', { email: 'ada@example.com' })).status, 403)
+    assert.equal((await own.post('/instance/owner', { email: 'Ada@Example.com' })).data.owner.email, 'ada@example.com')
+    assert.equal((await own.get('/instance')).status, 403)
+    assert.equal((await own.get(`/apps/${theirs.id}/keys`)).status, 404) // no membership there
+    s = (await ada.get('/auth/session')).data
+    assert.equal(s.user.owner, true)
+    assert.equal((await ada.post('/instance/owner', { email: 'owner@example.com' })).status, 200)
+    assert.equal((await svc.service.repo.owner()).email, 'owner@example.com')
+    assert.equal((await ada.get('/instance')).status, 403)
+  })
+
+  test(`service (${driver}): pages — the console (login, dashboard, account) and the editor at /editor/`, async () => {
+    const c = client(svc)
+    // signed out: every page sends to the sign-in page, which comes back afterwards
+    assert.equal((await c.page('/')).location, '/login/?next=%2F')
+    assert.equal((await c.page('/account/')).location, '/login/?next=%2Faccount%2F')
+    assert.equal((await c.page('/editor/')).location, '/login/?next=%2Feditor%2F')
+    assert.equal((await c.page('/login')).location, '/login/')
+    assert.equal((await c.page('/editor')).location, '/editor/')
+    const login = await c.page('/login/')
+    assert.equal(login.status, 200)
+    assert.match(login.text, /<base href="\/" \/>/)
+    assert.match(login.text, /<title>Sign in · templaitor<\/title>/)
+    // the console's and the editor's scripts load without a session
+    const consoleJs = login.text.match(/src="\.\/(assets\/console-[^"]+\.js)"/)[1]
+    assert.match((await c.page(`/${consoleJs}`)).type, /javascript/)
+
+    await c.login('pat@example.com')
+    assert.equal((await c.page('/login/?next=/editor/')).location, '/editor/')
+    assert.equal((await c.page('/login/?next=//evil.example/')).location, '/', 'no open redirect')
+    assert.equal((await c.page('/login/?next=/\\evil.example/')).location, '/', 'no open redirect')
+    assert.match((await c.page('/')).text, /<title>Dashboard · templaitor<\/title>/)
+    assert.match((await c.page('/account/')).text, /<title>Account · templaitor<\/title>/)
+    const missing = await c.page('/nothing-here/')
+    assert.equal(missing.status, 404)
+    assert.match(missing.text, /Page not found/)
+    // the editor, and its relative API calls under /editor/
+    const editor = await c.page('/editor/')
+    assert.equal(editor.status, 200)
+    const editorJs = editor.text.match(/src="\.\/(assets\/index-[^"]+\.js)"/)[1]
+    assert.match((await c.page(`/editor/${editorJs}`)).type, /javascript/)
+    await c.post('/apps', { name: 'Pages' })
+    const viaEditor = await c.get('/editor/api/templates')
+    assert.deepEqual(viaEditor.data.map?.(t => t.id), ['general/welcome'], `${viaEditor.status} ${viaEditor.headers.get('content-type')} ${String(viaEditor.data).slice(0, 200)}`)
+    assert.equal((await c.get('/editor/auth/session')).data.user.email, 'pat@example.com')
+    // JSON routes stay JSON
+    assert.equal((await c.get('/apps/nope')).status, 404)
+    assert.match((await c.page('/api/nope')).type, /json/)
+  })
+
+  test(`service (${driver}): API clients with private_key_jwt — token endpoint, scopes, replay, rotation, revocation`, async () => {
+    const ada = client(svc)
+    await ada.login('jo@example.com')
+    const app = (await ada.post('/apps', { name: 'Jwt Co' })).data
+    await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.jwt.test', from: 'Jwt <no-reply@jwt.test>' })
+    const tokenUrl = `${svc.baseUrl}/oauth/token`
+    const meta = (await fetch(`${svc.baseUrl}/.well-known/oauth-authorization-server`).then(r => r.json()))
+    assert.equal(meta.token_endpoint, tokenUrl)
+    assert.deepEqual(meta.token_endpoint_auth_methods_supported, ['private_key_jwt'])
+    assert.ok(!meta.token_endpoint_auth_signing_alg_values_supported.some(a => a === 'none' || a.startsWith('HS')))
+
+    // register a client with a PEM public key (ES256)
+    const es = await generateKeyPair('ES256', { extractable: true })
+    assert.equal((await ada.post(`/apps/${app.id}/clients`, { name: 'x', keys: [await exportPKCS8(es.privateKey)] })).status, 400, 'private keys are refused')
+    const weak = nodeCrypto.generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey.export({ type: 'spki', format: 'pem' })
+    assert.equal((await ada.post(`/apps/${app.id}/clients`, { name: 'x', keys: [weak] })).status, 400, 'short RSA keys are refused')
+    assert.equal((await ada.post(`/apps/${app.id}/clients`, { name: 'x', keys: [{ kty: 'oct', k: 'c2VjcmV0' }] })).status, 400, 'symmetric keys are refused')
+    assert.equal((await ada.post(`/apps/${app.id}/clients`, { name: 'x', scopes: ['admin'], keys: [await exportSPKI(es.publicKey)] })).status, 400)
+    const created = await ada.post(`/apps/${app.id}/clients`, { name: 'Backend', scopes: ['send', 'read'], keys: [await exportSPKI(es.publicKey)] })
+    assert.equal(created.status, 201, JSON.stringify(created.data))
+    const c = created.data
+    assert.match(c.id, /^tplc_/)
+    assert.deepEqual(c.scopes, ['send', 'read'])
+    assert.equal(c.keys.length, 1)
+    const kid = c.keys[0].kid
+    // admins only
+    const outsider = client(svc)
+    await outsider.login('mallory@example.com')
+    assert.equal((await outsider.get(`/apps/${app.id}/clients`)).status, 404)
+
+    const assertion = (claims = {}, { key = es.privateKey, alg = 'ES256', header = { kid } } = {}) => new SignJWT({ jti: crypto.randomUUID(), ...claims })
+      .setProtectedHeader({ alg, ...header }).setIssuer(claims.iss ?? c.id).setSubject(claims.sub ?? c.id).setAudience(claims.aud ?? tokenUrl)
+      .setIssuedAt().setExpirationTime(claims.exp ?? '2m').sign(key)
+    const token = (form) => fetch(tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form) })
+      .then(async r => ({ status: r.status, data: await r.json(), headers: r.headers }))
+    const grant = (jwt, extra = {}) => token({ grant_type: 'client_credentials', client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer', client_assertion: jwt, ...extra })
+
+    const jwt = await assertion()
+    const t = await grant(jwt)
+    assert.equal(t.status, 200, JSON.stringify(t.data))
+    assert.equal(t.data.token_type, 'Bearer')
+    assert.equal(t.data.expires_in, 900)
+    assert.equal(t.data.scope, 'send read')
+    assert.equal(t.headers.get('cache-control'), 'no-store')
+    const bearer = { Authorization: `Bearer ${t.data.access_token}` }
+    const api = (method, url, body, token = bearer) => fetch(svc.baseUrl + url, { method, headers: { ...token, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })
+      .then(async r => ({ status: r.status, data: await r.json() }))
+    assert.deepEqual((await api('GET', '/v1/templates')).data.map(x => x.id), ['general/welcome'])
+    assert.equal((await api('POST', '/v1/render', { template: 'general/welcome', lang: 'en' })).status, 403, 'no render scope')
+    const sent = await api('POST', '/v1/send', { template: 'general/welcome', lang: 'en', to: 'x@example.com', data: { name: 'X' } })
+    assert.equal(sent.status, 202, JSON.stringify(sent.data))
+    const logged = (await ada.get(`/apps/${app.id}/messages/${sent.data.id}`)).data
+    assert.deepEqual(logged.sentBy, { client: c.id })
+    assert.ok((await ada.get(`/apps/${app.id}/clients/${c.id}`)).data.lastUsedAt)
+
+    // refused assertions: replayed, wrong audience, too long-lived, expired, unsigned, HMAC, unknown key, wrong issuer
+    const refused = async (p, label) => {
+      const r = await grant(await p)
+      assert.equal(r.status, 401, `${label}: ${JSON.stringify(r.data)}`)
+      assert.equal(r.data.error, 'invalid_client', label)
+    }
+    await refused(jwt, 'replayed jti')
+    await refused(assertion({ aud: 'https://elsewhere.example/oauth/token' }), 'wrong aud')
+    await refused(assertion({ exp: '1h' }), 'lives too long')
+    await refused(assertion({ exp: Math.floor(Date.now() / 1000) - 120 }), 'expired')
+    await refused(new UnsecuredJWT({ jti: 'u1' }).setIssuer(c.id).setSubject(c.id).setAudience(tokenUrl).setExpirationTime('2m').encode(), 'alg none')
+    await refused(assertion({}, { key: new TextEncoder().encode('x'.repeat(32)), alg: 'HS256' }), 'HS256')
+    const other = await generateKeyPair('ES256')
+    await refused(assertion({}, { key: other.privateKey }), 'wrong key')
+    await refused(assertion({}, { key: other.privateKey, header: { kid: 'unknown' } }), 'unknown kid')
+    await refused(assertion({ iss: 'tplc_nobody', sub: 'tplc_nobody' }), 'unknown client')
+    await refused(assertion({ sub: 'someone' }), 'sub differs from iss')
+    assert.equal((await grant(await assertion(), { client_id: 'tplc_other' })).status, 401)
+    // scopes: a subset is fine, more is not
+    const narrow = await grant(await assertion(), { scope: 'read' })
+    assert.equal(narrow.data.scope, 'read')
+    assert.equal((await api('POST', '/v1/send', { template: 'general/welcome', lang: 'en', to: 'x@example.com' }, { Authorization: `Bearer ${narrow.data.access_token}` })).status, 403)
+    assert.equal((await grant(await assertion(), { scope: 'send render' })).data.error, 'invalid_scope')
+    assert.equal((await token({ grant_type: 'password', username: 'a' })).data.error, 'unsupported_grant_type')
+    // JSON bodies work too
+    const viaJson = await fetch(tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ grant_type: 'client_credentials', client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer', client_assertion: await assertion() }) })
+    assert.equal(viaJson.status, 200)
+
+    // key rotation: add an RSA key (JWK, PS256), drop the old one
+    const rsa = await generateKeyPair('PS256', { extractable: true })
+    const rsaJwk = { ...await exportJWK(rsa.publicKey), kid: 'rsa-2027' }
+    assert.equal((await ada.post(`/apps/${app.id}/clients/${c.id}/keys`, { key: rsaJwk })).status, 201)
+    assert.equal((await ada.post(`/apps/${app.id}/clients/${c.id}/keys`, { key: rsaJwk })).status, 409, 'same kid twice')
+    let view = (await ada.get(`/apps/${app.id}/clients/${c.id}`)).data
+    assert.deepEqual(view.keys.map(k => k.kid), [kid, 'rsa-2027'])
+    assert.equal((await ada.del(`/apps/${app.id}/clients/${c.id}/keys/${view.keys[0].id}`)).status, 200)
+    await refused(assertion(), 'removed key')
+    assert.equal((await grant(await assertion({}, { key: rsa.privateKey, alg: 'PS256', header: { kid: 'rsa-2027' } }))).status, 200)
+    view = (await ada.get(`/apps/${app.id}/clients/${c.id}`)).data
+    assert.equal((await ada.del(`/apps/${app.id}/clients/${c.id}/keys/${view.keys[0].id}`)).status, 409, 'the last key stays')
+
+    // disabling revokes the issued tokens and refuses new assertions
+    const live = (await grant(await assertion({}, { key: rsa.privateKey, alg: 'PS256', header: { kid: 'rsa-2027' } }))).data.access_token
+    assert.equal((await ada.patch(`/apps/${app.id}/clients/${c.id}`, { enabled: false })).data.enabled, false)
+    assert.equal((await api('GET', '/v1/templates', null, { Authorization: `Bearer ${live}` })).status, 401)
+    await refused(assertion({}, { key: rsa.privateKey, alg: 'PS256', header: { kid: 'rsa-2027' } }), 'disabled client')
+    assert.equal((await ada.patch(`/apps/${app.id}/clients/${c.id}`, { enabled: true })).data.enabled, true)
+    assert.equal((await grant(await assertion({}, { key: rsa.privateKey, alg: 'PS256', header: { kid: 'rsa-2027' } }))).status, 200)
+
+    // jwks_uri: fetched once and cached; an unknown kid refetches it (rotation at the client's side)
+    const ed1 = await generateKeyPair('EdDSA', { extractable: true })
+    const uri = `https://keys.example.test/${app.id}/jwks.json`
+    svc.jwks.set(uri, { keys: [{ ...await exportJWK(ed1.publicKey), kid: 'ed-1', use: 'sig' }] })
+    assert.equal((await ada.post(`/apps/${app.id}/clients`, { name: 'Remote', jwksUri: 'http://keys.example.test/jwks.json' })).status, 400, 'https only')
+    const remote = (await ada.post(`/apps/${app.id}/clients`, { name: 'Remote', scopes: 'render', jwksUri: uri })).data
+    assert.equal(remote.jwksUri, uri)
+    const remoteAssertion = (key, kid) => assertion({ iss: remote.id, sub: remote.id }, { key, alg: 'EdDSA', header: { kid } })
+    const fetchesBefore = svc.jwksFetches.filter(u => u === uri).length
+    assert.equal((await grant(await remoteAssertion(ed1.privateKey, 'ed-1'))).data.scope, 'render')
+    assert.equal((await grant(await remoteAssertion(ed1.privateKey, 'ed-1'))).status, 200)
+    assert.equal(svc.jwksFetches.filter(u => u === uri).length - fetchesBefore, 1, 'cached')
+    const ed2 = await generateKeyPair('EdDSA', { extractable: true })
+    svc.jwks.set(uri, { keys: [{ ...await exportJWK(ed2.publicKey), kid: 'ed-2' }] })
+    assert.equal((await grant(await remoteAssertion(ed2.privateKey, 'ed-2'))).status, 200, 'rotated at the jwks_uri')
+    await refused(remoteAssertion(ed1.privateKey, 'ed-1'), 'retired remote key')
+    assert.equal((await ada.post(`/apps/${app.id}/clients/${remote.id}/keys`, { key: rsaJwk })).status, 409)
+
+    // deleting the client ends everything
+    assert.equal((await ada.del(`/apps/${app.id}/clients/${c.id}`)).status, 200)
+    assert.equal((await ada.get(`/apps/${app.id}/clients/${c.id}`)).status, 404)
+    assert.deepEqual((await ada.get(`/apps/${app.id}/clients`)).data.map(x => x.name), ['Remote'])
   })
 
   test(`service (${driver}): send API — hosted template (with its PDF attachment), raw HTML, idempotency and retries`, { timeout: 120000 }, async () => {
     const ada = client(svc)
     await ada.login('ada@example.com')
-    const org = (await ada.get('/orgs')).data.find(o => o.slug === 'acme-corp')
-    await ada.post(`/orgs/${org.id}/activate`)
+    const app = (await ada.get('/apps')).data.find(o => o.slug === 'acme-corp')
+    await ada.post(`/apps/${app.id}/activate`)
     const noKey = await fetch(`${svc.baseUrl}/v1/send`, { method: 'POST', body: '{}' })
     assert.equal(noKey.status, 401)
 
-    const { key } = (await ada.post(`/orgs/${org.id}/keys`, { name: 'backend' })).data
+    const { key } = (await ada.post(`/apps/${app.id}/keys`, { name: 'backend' })).data
     assert.match(key, /^tpl_[A-Za-z0-9]{8}_/)
     const api = (url, body, headers = {}) => fetch(svc.baseUrl + url, {
       method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...headers },
     }).then(async r => ({ status: r.status, data: await r.json() }))
 
-    // without SMTP the org cannot send
+    // without SMTP the app cannot send
     assert.equal((await api('/v1/send', { to: 'x@example.com', subject: 'a', html: '<p>a</p>' })).status, 409)
-    const smtp = await ada.put(`/orgs/${org.id}/smtp`, { host: 'smtp.acme.test', port: 587, user: 'acme', password: 's3cret', from: 'Acme <no-reply@acme.test>' })
+    const smtp = await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.acme.test', port: 587, user: 'acme', password: 's3cret', from: 'Acme <no-reply@acme.test>' })
     assert.deepEqual(smtp.data, { host: 'smtp.acme.test', port: 587, secure: false, user: 'acme', from: 'Acme <no-reply@acme.test>', hasPassword: true })
-    assert.notEqual((await svc.app.repo.orgById(org.id)).smtp.passEnc, 's3cret') // encrypted at rest
+    assert.notEqual((await svc.service.repo.appById(app.id)).smtp.passEnc, 's3cret') // encrypted at rest
 
     // hosted template in English, with its demo data
     const data = JSON.parse(JSON.stringify((await import('json5')).default.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../examples/demo/templates/orders/order-confirmation/order-confirmation.json5'), 'utf8'))))
@@ -201,7 +457,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal(r.data.subject, 'Order #A-1042 confirmed')
     assert.deepEqual(r.data.attachments, ['invoice-2026-0042.pdf'])
     const pdfEngine = listEngines().some(e => e.available && e.id !== 'prince')
-    await svc.app.sender.tick()
+    await svc.service.sender.tick()
     const done = (await api(`/v1/messages/${r.data.id}`)).data
     if (pdfEngine) {
       assert.equal(done.status, 'sent', done.lastError)
@@ -218,12 +474,12 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.match((await api('/v1/render', { template: 'orders/order-confirmation', lang: 'fr', data })).data.error, /Language not available/)
 
     // data contract: data that does not match is refused (422 with the errors), nothing is queued
-    const before = (await svc.app.repo.messages(org.id)).length
+    const before = (await svc.service.repo.messages(app.id)).length
     const refused = await api('/v1/send', { template: 'orders/order-confirmation', lang: 'en', data: { ...data, items: 'none', first_name: undefined }, to: 'ada@example.com' })
     assert.equal(refused.status, 422)
     assert.match(refused.data.error, /does not match the contract of orders\/order-confirmation/)
     assert.deepEqual(refused.data.details.map(d => [d.path, d.message]), [['first_name', 'is required'], ['items', 'must be a list']])
-    assert.equal((await svc.app.repo.messages(org.id)).length, before)
+    assert.equal((await svc.service.repo.messages(app.id)).length, before)
     // the contract as JSON Schema
     const schema = (await api('/v1/schema?template=orders/order-confirmation')).data
     assert.equal(schema.$schema, 'https://json-schema.org/draft/2020-12/schema')
@@ -239,42 +495,42 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal(first.status, 202)
     assert.equal(again.status, 200)
     assert.equal(again.data.id, first.data.id)
-    await svc.app.sender.tick()
+    await svc.service.sender.tick()
     let m = (await api(`/v1/messages/${first.data.id}`)).data
     assert.equal(m.status, 'queued')
     assert.equal(m.attempts, 1)
     assert.match(m.lastError, /421/)
-    await svc.app.repo.db.run('UPDATE messages SET next_attempt_at = 0 WHERE id = ?', first.data.id)
-    await svc.app.sender.tick()
+    await svc.service.repo.db.run('UPDATE messages SET next_attempt_at = 0 WHERE id = ?', first.data.id)
+    await svc.service.sender.tick()
     m = (await api(`/v1/messages/${first.data.id}`)).data
     assert.equal(m.status, 'sent')
     assert.match(svc.sent.at(-1).text, /Hello BOB|Hello Bob/)
     assert.equal(svc.sent.at(-1).attachments[0].content.toString(), 'hello')
 
-    // `from` must stay in the org's domain; validation errors
+    // `from` must stay in the app's domain; validation errors
     assert.equal((await api('/v1/send', { ...raw, from: 'ceo@other.test' })).status, 400)
     assert.equal((await api('/v1/send', { subject: 'x', html: '<p>x</p>', to: 'not-an-email' })).status, 400)
 
     // the send log is visible to members
-    const log = (await ada.get(`/orgs/${org.id}/messages`)).data
+    const log = (await ada.get(`/apps/${app.id}/messages`)).data
     assert.ok(log.length >= 2)
     // a revoked key stops working
-    const keys = (await ada.get(`/orgs/${org.id}/keys`)).data
-    await ada.del(`/orgs/${org.id}/keys/${keys[0].id}`)
+    const keys = (await ada.get(`/apps/${app.id}/keys`)).data
+    await ada.del(`/apps/${app.id}/keys/${keys[0].id}`)
     assert.equal((await api('/v1/render', raw)).status, 401)
   })
 
   test(`service (${driver}): two instances share the queue without double sends; retention purges old content`, { timeout: 60000 }, async () => {
     const ada = client(svc)
     await ada.login('queue@example.com')
-    const org = (await ada.post('/orgs', { name: 'Queue Org' })).data
-    await ada.put(`/orgs/${org.id}/smtp`, { host: 'smtp.queue.test', from: 'Q <no-reply@queue.test>' })
-    const { key } = (await ada.post(`/orgs/${org.id}/keys`, { name: 'k' })).data
+    const app = (await ada.post('/apps', { name: 'Queue App' })).data
+    await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.queue.test', from: 'Q <no-reply@queue.test>' })
+    const { key } = (await ada.post(`/apps/${app.id}/keys`, { name: 'k' })).data
     // Postgres: a second instance on the same database, with its own SMTP transport
     // (SQLite is single-instance: concurrent drains inside one instance)
     const sentB = []
-    const appB = driver === 'sqlite' ? svc.app : await createApp(svc.config, { log: null, transportFactory: () => ({ sendMail: async (m) => { sentB.push(m); return { messageId: 'b' } } }) })
-    await svc.app.sender.stop() // no automatic drain: both instances drain together below
+    const serviceB = driver === 'sqlite' ? svc.service : await createService(svc.config, { log: null, transportFactory: () => ({ sendMail: async (m) => { sentB.push(m); return { messageId: 'b' } } }) })
+    await svc.service.sender.stop() // no automatic drain: both instances drain together below
     const ids = []
     for (let i = 0; i < 12; i++) {
       const r = await fetch(`${svc.baseUrl}/v1/send`, {
@@ -284,30 +540,30 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
       ids.push((await r.json()).id)
     }
     const before = svc.sent.length
-    svc.app.sender.resume()
-    await Promise.all([svc.app.sender.tick(), appB.sender.tick(), svc.app.sender.tick(), appB.sender.tick()])
+    svc.service.sender.resume()
+    await Promise.all([svc.service.sender.tick(), serviceB.sender.tick(), svc.service.sender.tick(), serviceB.sender.tick()])
     const subjects = [...svc.sent.slice(before), ...sentB].map(m => m.subject).filter(s => s.startsWith('#'))
     assert.equal(subjects.length, 12, 'each message is delivered once')
     assert.equal(new Set(subjects).size, 12)
-    for (const id of ids) assert.equal((await svc.app.repo.message(org.id, id)).status, 'sent')
+    for (const id of ids) assert.equal((await svc.service.repo.message(app.id, id)).status, 'sent')
 
     // retention: content of messages older than retentionDays is purged, metadata stays
-    await svc.app.repo.db.run('UPDATE messages SET created_at = ? WHERE id = ?', Date.now() - 40 * 86400e3, ids[0])
-    const { purged } = await svc.app.maintenance()
+    await svc.service.repo.db.run('UPDATE messages SET created_at = ? WHERE id = ?', Date.now() - 40 * 86400e3, ids[0])
+    const { purged } = await svc.service.maintenance()
     assert.equal(purged, 1)
-    const old = (await ada.get(`/orgs/${org.id}/messages/${ids[0]}`)).data
+    const old = (await ada.get(`/apps/${app.id}/messages/${ids[0]}`)).data
     assert.equal(old.subject, '#0')
     assert.equal(old.html, undefined)
     assert.equal(old.purged, true)
-    if (appB !== svc.app) await appB.close()
+    if (serviceB !== svc.service) await serviceB.close()
   })
 
   test(`service (${driver}): template versions — git commits with fs storage, database rows with db storage`, async () => {
-    // fs storage: the org's folder is a git repository from the start (scaffold commits it)
+    // fs storage: the app's folder is a git repository from the start (scaffold commits it)
     const dave = client(svc)
     await dave.login('dave@example.com')
     await dave.patch('/auth/me', { name: 'Dave' })
-    const org = (await dave.post('/orgs', { name: 'Versioned' })).data
+    const app = (await dave.post('/apps', { name: 'Versioned' })).data
     let list = (await dave.get('/api/versions?id=general/welcome')).data
     assert.equal(list.backend, 'git')
     assert.deepEqual(list.versions.map(v => v.message), ['Initial version'])
@@ -325,7 +581,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal((await dave.post('/api/versions/init', {})).status, 409)
 
     // send API with a pinned version: v1 renders the old text although the files hold v2 (plus an unversioned edit)
-    const { key } = (await dave.post(`/orgs/${org.id}/keys`, { name: 'backend' })).data
+    const { key } = (await dave.post(`/apps/${app.id}/keys`, { name: 'backend' })).data
     const api = (url, body) => fetch(svc.baseUrl + url, {
       method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -349,19 +605,21 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal((await render({ n: 1 })).status, 400)
     const vlist = (await api('/v1/versions?template=general/welcome')).data
     assert.deepEqual(vlist.versions.map(v => [v.number, v.message]), [[2, 'Second'], [1, 'Initial version']])
-    await dave.put(`/orgs/${org.id}/smtp`, { host: 'smtp.versioned.test', from: 'V <no-reply@versioned.test>' })
+    await dave.put(`/apps/${app.id}/smtp`, { host: 'smtp.versioned.test', from: 'V <no-reply@versioned.test>' })
     const sent = await api('/v1/send', { template: 'general/welcome', lang: 'en', version: 'v1', to: 'x@example.com' })
     assert.equal(sent.status, 202, JSON.stringify(sent.data))
     assert.equal(sent.data.version.number, 1)
     assert.equal((await api(`/v1/messages/${sent.data.id}`)).data.version.rev, list.versions[1].rev)
-    // viewers list and read versions but cannot save them
-    await dave.post(`/orgs/${org.id}/invitations`, { email: 'erin@example.com', role: 'viewer' })
+    // members list and read versions; non-members get no application
+    await dave.post(`/apps/${app.id}/invitations`, { email: 'erin@example.com', role: 'member' })
     const erin = client(svc)
     await erin.login('erin@example.com')
-    await erin.post(`/orgs/${org.id}/activate`)
+    await erin.post(`/apps/${app.id}/activate`)
     assert.equal((await erin.get('/api/versions?id=general/welcome')).data.versions.length, 2)
-    assert.equal((await erin.post('/api/versions', { id: 'general/welcome' })).status, 403)
-    // shareable preview URL of the org's template (members only)
+    const frank = client(svc)
+    await frank.login('frank@example.com')
+    assert.equal((await frank.get('/api/versions?id=general/welcome')).status, 409)
+    // shareable preview URL of the app's template (members only)
     const pv = await erin.get('/preview/general/welcome?lang=en&version=v1')
     assert.equal(pv.status, 200)
     assert.match(String(pv.data), /<base href="\.\.\/\.\.\/">/)
@@ -372,7 +630,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     try {
       const c = client(s)
       await c.login('frank@example.com')
-      await c.post('/orgs', { name: 'Db Versions' })
+      await c.post('/apps', { name: 'Db Versions' })
       list = (await c.get('/api/versions?id=general/welcome')).data
       assert.equal(list.backend, 'db')
       assert.deepEqual(list.versions, [])
@@ -394,8 +652,8 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
       assert.equal((await c.get('/api/version?id=general/welcome&rev=nope')).status, 400)
       assert.equal((await c.post('/api/versions/init', {})).status, 400)
       // pinned version with db storage
-      const org2 = (await c.get('/orgs')).data[0]
-      const { key: k2 } = (await c.post(`/orgs/${org2.id}/keys`, { name: 'b' })).data
+      const app2 = (await c.get('/apps')).data[0]
+      const { key: k2 } = (await c.post(`/apps/${app2.id}/keys`, { name: 'b' })).data
       const r2 = (v) => fetch(`${s.baseUrl}/v1/render`, { method: 'POST', headers: { Authorization: `Bearer ${k2}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ template: 'general/welcome', version: v }) }).then(r => r.json())
       assert.doesNotMatch((await r2('v1')).html, /Edited/)
       assert.match((await r2(2)).html, /Edited/)
@@ -410,36 +668,36 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     try {
       const c = client(s)
       await c.login('carol@example.com')
-      const org = (await c.post('/orgs', { name: 'Db Org' })).data
-      assert.equal(org.storage, 'db')
+      const app = (await c.post('/apps', { name: 'Db App' })).data
+      assert.equal(app.storage, 'db')
       const tpl = (await c.get('/api/template?id=general/welcome')).data
       assert.equal((await c.put('/api/template', { ...tpl, mjml: tpl.mjml.replace('$t(\'body\')', 'Stored in the DB') })).status, 200)
-      const row = await s.app.repo.db.get('SELECT content FROM files WHERE org_id = ? AND path = ?', org.id, 'templates/general/welcome/welcome.mjml')
+      const row = await s.service.repo.db.get('SELECT content FROM files WHERE app_id = ? AND path = ?', app.id, 'templates/general/welcome/welcome.mjml')
       assert.match(Buffer.from(row.content).toString(), /Stored in the DB/)
       // a new instance (empty cache) materializes the project from the database
       fs.rmSync(s.config.storage.cacheDir, { recursive: true, force: true })
-      s.app.workspaces.invalidate(org.id)
-      const s2app = await createApp(s.config, { log: null })
-      const ws = await s2app.workspaces.get(org.id)
+      s.service.workspaces.invalidate(app.id)
+      const s2service = await createService(s.config, { log: null })
+      const ws = await s2service.workspaces.get(app.id)
       assert.match(fs.readFileSync(path.join(ws.project.templatesDir, 'general/welcome/welcome.mjml'), 'utf8'), /Stored in the DB/)
-      await s2app.close()
+      await s2service.close()
 
       if (driver === 'postgres') {
         // two live instances (each with its own cache): what one saves, the other serves
-        const appB = await createApp({ ...s.config, storage: { ...s.config.storage, cacheDir: `${s.config.storage.cacheDir}-b` } }, { log: null })
-        const wsB = await appB.workspaces.get(org.id)
+        const serviceB = await createService({ ...s.config, storage: { ...s.config.storage, cacheDir: `${s.config.storage.cacheDir}-b` } }, { log: null })
+        const wsB = await serviceB.workspaces.get(app.id)
         const fileB = path.join(wsB.project.templatesDir, 'general/welcome/welcome.mjml')
         assert.equal((await c.put('/api/template', { ...tpl, mjml: tpl.mjml.replace('$t(\'body\')', 'Second edit') })).status, 200)
-        await appB.workspaces.get(org.id)
+        await serviceB.workspaces.get(app.id)
         assert.match(fs.readFileSync(fileB, 'utf8'), /Second edit/)
         // B writes (as its editor API would) → A serves it
         fs.writeFileSync(fileB, fs.readFileSync(fileB, 'utf8').replace('Second edit', 'Edited on B'))
-        await appB.storage.sync(wsB.org)
+        await serviceB.storage.sync(wsB.app)
         assert.match((await c.get('/api/template?id=general/welcome')).data.mjml, /Edited on B/)
         // SMTP changed on A is used by B's editor (test sends)
-        await c.put(`/orgs/${org.id}/smtp`, { host: 'smtp.b.test', from: 'X <x@b.test>' })
-        assert.equal((await appB.workspaces.get(org.id)).project.smtp.host, 'smtp.b.test')
-        await appB.close()
+        await c.put(`/apps/${app.id}/smtp`, { host: 'smtp.b.test', from: 'X <x@b.test>' })
+        assert.equal((await serviceB.workspaces.get(app.id)).project.smtp.host, 'smtp.b.test')
+        await serviceB.close()
       }
     } finally {
       await s.close()
@@ -448,6 +706,176 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
 })
 
 after(async () => { setPdfSandbox(false); await closePdfBrowser() })
+
+for (const [driver, pgUrl] of DRIVERS) test(`service (${driver}): setup mode — token, a code sent through the SMTP, then the owner and the system SMTP`, async () => {
+  const svc = await startService({ owner: null }, pgUrl)
+  try {
+    const token = svc.service.setupToken
+    assert.ok(token && token.length > 30, 'a setup token is issued')
+    const c = client(svc)
+    const raw = (u) => fetch(svc.baseUrl + u, { redirect: 'manual' })
+
+    // everything waits for the setup, except /healthz, the setup page and the send API
+    assert.deepEqual((await c.get('/healthz')).data, { ok: true, setup: true })
+    const session = await c.get('/auth/session')
+    assert.equal(session.status, 503)
+    assert.equal(session.data.setup, true)
+    assert.equal((await raw('/')).headers.get('location'), '/setup/')
+    assert.equal((await raw('/history/')).status, 302)
+    const page = await raw('/setup/')
+    assert.equal(page.status, 200)
+    assert.match(await page.text(), /Set up templaitor/)
+    assert.deepEqual((await c.get('/setup/status')).data, { setup: true, appName: 'templaitor', smtpFromConfig: false })
+    assert.equal((await c.post('/auth/code', { email: 'x@example.com' })).status, 503)
+    // an upgraded installation (applications and API keys, no owner yet) keeps sending
+    const app = await svc.service.repo.createApp({ name: 'Legacy', slug: 'legacy' })
+    const key = 'tpl_legacy00_' + 'k'.repeat(32)
+    await svc.service.repo.createApiKey({ appId: app.id, name: 'old', prefix: 'legacy00', keyHash: hashToken(SECRET, key), createdBy: null })
+    const v1 = await c.get('/v1/messages/nope', { Authorization: `Bearer ${key}` })
+    assert.equal(v1.status, 404, 'the send API answers (here: no such message), not 503')
+
+    const smtp = { host: 'smtp.example.com', port: 587, security: 'starttls', user: 'mailer', password: 'pw-123', from: 'templaitor <no-reply@example.com>' }
+    // wrong token · invalid data · an SMTP that cannot send
+    assert.equal((await c.post('/setup/start', { token: 'nope', email: 'boss@example.com', smtp })).status, 403)
+    assert.equal((await c.post('/setup/start', { token, email: 'not-an-email', smtp })).status, 400)
+    assert.equal((await c.post('/setup/start', { token, email: 'boss@example.com', smtp: { ...smtp, from: '' } })).status, 400)
+    const down = await c.post('/setup/start', { token, email: 'boss@example.com', smtp: { ...smtp, host: 'down.example.com' } })
+    assert.equal(down.status, 400)
+    assert.match(down.data.error, /could not be sent with this SMTP: connect ECONNREFUSED/)
+    assert.equal(await svc.service.repo.owner(), null)
+
+    // a restart issues a new token: the previous one stops working
+    const restarted = await createService(svc.config, { log: null, mailTransportFactory: () => ({ sendMail: async () => ({}) }) })
+    const token2 = restarted.setupToken
+    await restarted.close()
+    assert.notEqual(token2, token)
+    assert.equal((await c.post('/setup/start', { token, email: 'boss@example.com', smtp })).status, 403)
+
+    // the code goes to the owner through the SMTP being set up
+    const started = await c.post('/setup/start', { token: token2, email: 'Boss@Example.com', smtp })
+    assert.equal(started.status, 200, JSON.stringify(started.data))
+    assert.equal(started.data.email, 'boss@example.com')
+    const mail = svc.mails.findLast(m => m.to === 'boss@example.com')
+    assert.equal(mail.smtp.host, 'smtp.example.com')
+    assert.equal(mail.smtp.pass, 'pw-123')
+    assert.equal(mail.smtp.requireTLS, true)
+    assert.equal(mail.from, 'templaitor <no-reply@example.com>')
+    const code = mail.subject.match(/\b(\d{6})\b/)[1]
+    assert.equal(await svc.service.repo.setting('smtp'), null, 'nothing is stored before the code is verified')
+
+    // the code needs the token too; wrong codes count
+    assert.equal((await c.post('/setup/verify', { token: 'nope', code })).status, 403)
+    assert.equal((await c.post('/setup/verify', { token: token2, code: '000000x' })).status, 400)
+    const done = await c.post('/setup/verify', { token: token2, code })
+    assert.equal(done.status, 200, JSON.stringify(done.data))
+
+    // the owner is signed in; the SMTP is the system SMTP (password encrypted at rest)
+    const s = (await c.get('/auth/session')).data
+    assert.equal(s.user.email, 'boss@example.com')
+    assert.equal((await svc.service.repo.owner()).email, 'boss@example.com')
+    const stored = await svc.service.repo.setting('smtp')
+    assert.equal(stored.host, 'smtp.example.com')
+    assert.notEqual(stored.passEnc, 'pw-123')
+    assert.equal(decrypt(SECRET, stored.passEnc), 'pw-123')
+    assert.equal((await svc.service.systemSmtp()).host, 'smtp.example.com')
+    const other = client(svc)
+    await other.post('/auth/code', { email: 'boss@example.com' })
+    assert.equal(svc.mails.findLast(m => /sign-in code/.test(m.subject)).smtp.host, 'smtp.example.com', 'sign-in codes use the stored SMTP')
+
+    // setup is over
+    assert.deepEqual((await c.get('/healthz')).data, { ok: true })
+    assert.deepEqual((await c.get('/setup/status')).data, { setup: false })
+    assert.equal((await raw('/setup/')).headers.get('location'), '/')
+    assert.equal((await c.post('/setup/start', { token: token2, email: 'eve@example.com', smtp })).status, 409)
+    assert.equal((await c.post('/setup/verify', { token: token2, code })).status, 409)
+    // a restart with an owner issues no token
+    const again = await createService(svc.config, { log: null })
+    assert.equal(again.setupToken, null)
+    await again.close()
+
+    // the old /orgs paths are deprecated aliases of /apps
+    const old = await c.get('/orgs')
+    assert.equal(old.status, 200)
+    assert.ok(Array.isArray(old.data))
+    assert.equal(old.headers.get('deprecation'), 'true')
+  } finally {
+    await svc.close()
+  }
+})
+
+test('service: setup with the system SMTP from the configuration asks for no SMTP', async () => {
+  const svc = await startService({ owner: null, smtp: { host: 'config-smtp.example.com', port: 25, from: 'ops <ops@example.com>' } })
+  try {
+    const c = client(svc)
+    assert.equal((await c.get('/setup/status')).data.smtpFromConfig, true)
+    assert.equal((await c.post('/setup/start', { token: svc.service.setupToken, email: 'ops@example.com' })).status, 200)
+    const mail = svc.mails.findLast(m => m.to === 'ops@example.com')
+    assert.equal(mail.smtp.host, 'config-smtp.example.com')
+    const code = mail.subject.match(/\b(\d{6})\b/)[1]
+    assert.equal((await c.post('/setup/verify', { token: svc.service.setupToken, code })).status, 200)
+    assert.equal(await svc.service.repo.setting('smtp'), null, 'the configured SMTP is not copied into the database')
+  } finally {
+    await svc.close()
+  }
+})
+
+test('service: `owner` in the configuration skips setup; an existing database is migrated (organizations → applications)', async () => {
+  // a database created before the rename: organizations, a member, a key
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-svc-old-'))
+  const { DatabaseSync } = await import('node:sqlite')
+  const old = new DatabaseSync(path.join(dataDir, 'templaitor.db'))
+  old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)')
+  for (const [i, m] of MIGRATIONS.slice(0, 3).entries()) {
+    old.exec(m({ bigint: 'INTEGER', blob: 'BLOB' }))
+    old.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(i + 1, Date.now())
+  }
+  old.prepare("INSERT INTO users (id, email, name, created_at) VALUES ('u1', 'ada@example.com', 'Ada', 1)").run()
+  old.prepare("INSERT INTO orgs (id, slug, name, created_at) VALUES ('o1', 'acme', 'Acme', 1)").run()
+  old.prepare("INSERT INTO users (id, email, name, created_at) VALUES ('u2', 'bob@example.com', 'Bob', 1)").run()
+  old.prepare("INSERT INTO memberships (org_id, user_id, role, created_at) VALUES ('o1', 'u1', 'owner', 1)").run()
+  old.prepare("INSERT INTO memberships (org_id, user_id, role, created_at) VALUES ('o1', 'u2', 'viewer', 1)").run()
+  old.prepare("INSERT INTO invitations (id, org_id, email, role, invited_by, created_at) VALUES ('i1', 'o1', 'cy@example.com', 'editor', 'u1', 1)").run()
+  old.prepare("INSERT INTO invitations (id, org_id, email, role, invited_by, created_at) VALUES ('i2', 'o1', 'di@example.com', 'admin', 'u1', 1)").run()
+  old.close()
+
+  const config = loadServiceConfig({ cwd: dataDir, env: { TEMPLAITOR_OWNER: 'Ada@Example.com' }, overrides: { secret: SECRET, dataDir } })
+  const service = await createService(config, { log: null })
+  try {
+    assert.equal(service.setupToken, null)
+    assert.equal((await service.repo.owner()).id, 'u1', 'the existing user with that email becomes the owner')
+    const apps = await service.repo.appsOfUser('u1')
+    assert.deepEqual(apps.map(a => [a.slug, a.role]), [['acme', 'admin']])
+    // roles: owner, admin → admin; editor, viewer → member
+    assert.deepEqual((await service.repo.members('o1')).map(m => [m.email, m.role]), [['ada@example.com', 'admin'], ['bob@example.com', 'member']])
+    assert.deepEqual((await service.repo.invitations('o1')).map(i => [i.email, i.role]), [['cy@example.com', 'member'], ['di@example.com', 'admin']])
+    assert.deepEqual((await service.repo.appsOfUser('u2')).map(a => a.role), ['member'])
+    // foreign keys follow the renamed table: deleting the application removes its memberships
+    await service.repo.deleteApp('o1')
+    assert.equal(await service.repo.membership('o1', 'u1'), null)
+  } finally {
+    await service.close()
+  }
+})
+
+test('service: `templaitor owner --email` hands the ownership over from the server', async () => {
+  const { setOwner } = await import('../src/service/serve.js')
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-svc-owner-'))
+  const env = { TEMPLAITOR_SECRET: SECRET, TEMPLAITOR_DATA_DIR: dataDir }
+  let service = await createService(loadServiceConfig({ cwd: dataDir, env }), { log: null })
+  assert.ok(service.setupToken, 'no owner yet: setup mode')
+  await service.close()
+  // claims an instance in setup mode, then recovers it for someone else
+  assert.deepEqual(await setOwner({ cwd: dataDir, env, email: 'Root@Example.com' }), { email: 'root@example.com', previous: null })
+  assert.deepEqual(await setOwner({ cwd: dataDir, env, email: 'ops@example.com' }), { email: 'ops@example.com', previous: 'root@example.com' })
+  await assert.rejects(setOwner({ cwd: dataDir, env, email: 'not an email' }), /Usage/)
+  service = await createService(loadServiceConfig({ cwd: dataDir, env }), { log: null })
+  try {
+    assert.equal(service.setupToken, null)
+    assert.equal((await service.repo.owner()).email, 'ops@example.com')
+  } finally {
+    await service.close()
+  }
+})
 
 test('service: project mode serves one deployed project (read-only, env API keys, admins, snapshot versions)', { timeout: 60000 }, async () => {
   const { execFileSync } = await import('node:child_process')
@@ -488,25 +916,25 @@ test('service: project mode serves one deployed project (read-only, env API keys
     // sending uses the deployment's SMTP
     const sent = await api('/v1/send', { template: 'customers/email-verification', lang: 'en', data, to: 'ada@example.com', version: 2 })
     assert.equal(sent.status, 202, JSON.stringify(sent.data))
-    await s.app.sender.tick()
+    await s.service.sender.tick()
     assert.equal(s.sent.at(-1).subject, 'Deployed subject')
     assert.equal(s.sent.at(-1).from, 'Deploy <no-reply@deploy.test>')
 
-    // the admin signs in: read-only editor of the project, no new organizations
+    // the admin signs in: read-only editor of the project, no new applications
     const ops = client(s)
     await ops.login('ops@example.com')
     const session = (await ops.get('/auth/session')).data
-    assert.equal(session.activeOrg.slug, 'project')
-    assert.equal(session.activeOrg.role, 'owner')
-    assert.equal(session.activeOrg.readOnly, true)
+    assert.equal(session.activeApp.slug, 'project')
+    assert.equal(session.activeApp.role, 'admin')
+    assert.equal(session.activeApp.readOnly, true)
     const tpl = (await ops.get('/api/template?id=customers/email-verification')).data
     assert.equal((await ops.put('/api/template', tpl)).status, 403)
     assert.equal((await ops.post('/api/preview', { ...tpl, lang: 'en', mode: 'preview' })).status, 200)
     assert.equal((await ops.get('/api/versions?id=customers/email-verification')).data.backend, 'snapshot')
-    assert.equal((await ops.post('/orgs', { name: 'Other' })).status, 403)
+    assert.equal((await ops.post('/apps', { name: 'Other' })).status, 403)
     // signup is by invitation
     await client(s).post('/auth/code', { email: 'stranger@example.com' })
-    assert.equal(s.app.mailer.outbox.some(m => m.to === 'stranger@example.com'), false) // no code is sent
+    assert.equal(s.service.mailer.outbox.some(m => m.to === 'stranger@example.com'), false) // no code is sent
   } finally {
     await s.close()
   }

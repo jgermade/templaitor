@@ -28,8 +28,10 @@ Usage:
   templaitor versions export [--out file]     Export every version from git to .templaitor/versions.json
                                               (deployments without .git keep their history)
   templaitor serve [--config templaitor.server.yml] [--port 3000]
-                                              Hosted service: users, organizations, editor and send API
+                                              Hosted service: users, applications, editor and send API
                                               (Node ≥ 22.13; see "Hosted service" in the README)
+  templaitor owner --email <address> [--config templaitor.server.yml]
+                                              Make <address> the owner of the hosted service (recovery)
   templaitor version                          Print the version (also --version, -v)
 
 Global options:
@@ -59,6 +61,15 @@ async function main() {
     const { serve } = await import('../src/service/serve.js')
     const file = flag('config')
     await serve({ cwd, file: typeof file === 'string' ? file : undefined, port: typeof flag('port') === 'string' ? flag('port') : undefined })
+    return
+  }
+
+  if (cmd === 'owner') {
+    const { setOwner } = await import('../src/service/serve.js')
+    const file = flag('config')
+    const email = flag('email')
+    const { email: owner, previous } = await setOwner({ cwd, file: typeof file === 'string' ? file : undefined, email: typeof email === 'string' ? email : '' })
+    console.log(previous && previous !== owner ? `✓ ${owner} is now the owner (was ${previous})` : `✓ ${owner} is the owner`)
     return
   }
 

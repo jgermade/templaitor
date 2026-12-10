@@ -1,26 +1,35 @@
 <script>
   import Checkbox from '../components/Checkbox.svelte'
+  import Choice from '../components/Choice.svelte'
   import Icon from '../components/Icon.svelte'
-  // Hosted service settings: organization, members, SMTP, API keys, send log and account (passkeys).
+  // Hosted service settings: application, members, SMTP, API access, send log (the account is at /account/).
   import { session, svc } from '../lib/service.svelte.js'
   import { confirmDialog, promptDialog } from '../lib/dialogs.svelte.js'
   import { store } from '../stores/editor.svelte.js'
 
   let { open = $bindable(false) } = $props()
   let dialog = $state()
-  let tab = $state('org')
+  let tab = $state('app')
   let error = $state('')
   let busy = $state(false)
 
-  const org = $derived(session.activeOrg)
-  const base = $derived(`/orgs/${org?.id}`)
+  const app = $derived(session.activeApp)
+  const base = $derived(`/apps/${app?.id}`)
   const TABS = $derived([
-    ['org', 'Organization'],
+    ['app', 'Application'],
     ['members', 'Members'],
-    ...(session.isAdmin ? [['smtp', 'SMTP'], ['keys', 'API keys']] : []),
+    ...(session.isAdmin ? [['smtp', 'SMTP'], ['keys', 'API access']] : []),
     ['log', 'Send log'],
-    ['account', 'Account'],
+    ...(session.isOwner ? [['instance', 'Instance']] : []),
   ])
+  const ROLE_OPTIONS = [
+    { value: 'member', label: 'Member', icon: 'pencil', title: 'Edits templates and reads the send log' },
+    { value: 'admin', label: 'Admin', icon: 'settings', title: 'Also manages members, SMTP and API keys' },
+  ]
+  const CREATION_OPTIONS = [
+    { value: 'owner', label: 'Only me (the owner)' },
+    { value: 'anyone', label: 'Anyone signed in' },
+  ]
 
   let members = $state({ members: [], invitations: [] })
   let smtp = $state(null)
@@ -29,11 +38,17 @@
   let newKey = $state(null)
   let log = $state([])
   let logDetail = $state(null)
-  let passkeys = $state([])
-  let orgName = $state('')
-  let userName = $state('')
+  let applicationName = $state('')
   let inviteEmail = $state('')
-  let inviteRole = $state('editor')
+  let inviteRole = $state('member')
+  let instance = $state(null)
+  let clients = $state([])
+  let clientForm = $state(null) // { name, scopes: { send, render, read }, source: 'key' | 'jwks', key, jwksUri }
+  const SOURCE_OPTIONS = [
+    { value: 'key', label: 'Public key', icon: 'key' },
+    { value: 'jwks', label: 'JWKS URL', icon: 'link' },
+  ]
+  let newOwner = $state('')
 
   $effect(() => {
     if (open) { dialog?.showModal(); load(tab) } else dialog?.close()
@@ -50,18 +65,18 @@
     newKey = null
     logDetail = null
     return run(async () => {
-      if (t === 'org') orgName = org.name
+      if (t === 'app') applicationName = app.name
       if (t === 'members') members = await svc.get(`${base}/members`)
       if (t === 'smtp') { smtp = await svc.get(`${base}/smtp`); smtpPassword = '' }
-      if (t === 'keys') keys = await svc.get(`${base}/keys`)
+      if (t === 'keys') { keys = await svc.get(`${base}/keys`); clients = await svc.get(`${base}/clients`); clientForm = null }
       if (t === 'log') log = await svc.get(`${base}/messages?limit=100`)
-      if (t === 'account') { passkeys = await svc.get('/auth/passkeys'); userName = session.user.name }
+      if (t === 'instance') instance = await svc.get('/instance')
     })
   }
 
-  const saveOrg = () => run(async () => { await svc.patch(base, { name: orgName }); store.notify('Organization renamed', 'success'); session.activeOrg = { ...org, name: orgName } })
-  const deleteOrg = () => run(async () => {
-    const slug = await promptDialog({ title: `Delete ${org.name}`, message: 'This deletes its templates, members, API keys and send log.', label: `Type ${org.slug} to confirm`, okLabel: 'Delete' })
+  const saveApp = () => run(async () => { await svc.patch(base, { name: applicationName }); store.notify('Application renamed', 'success'); session.activeApp = { ...app, name: applicationName } })
+  const deleteApp = () => run(async () => {
+    const slug = await promptDialog({ title: `Delete ${app.name}`, message: 'This deletes its templates, members, API keys and send log.', label: `Type ${app.slug} to confirm`, okLabel: 'Delete' })
     if (slug == null) return
     await svc.del(base, { confirm: slug })
     location.hash = ''
@@ -80,10 +95,26 @@
   const setRole = (m, role) => run(async () => { await svc.patch(`${base}/members/${m.id}`, { role }); members = await svc.get(`${base}/members`) })
   const removeMember = (m) => run(async () => {
     const self = m.id === session.user.id
-    if (!(await confirmDialog({ title: self ? 'Leave organization' : 'Remove member', message: self ? `You will lose access to ${org.name}.` : m.email, okLabel: self ? 'Leave' : 'Remove', danger: true }))) return
+    if (!(await confirmDialog({ title: self ? 'Leave application' : 'Remove member', message: self ? `You will lose access to ${app.name}.` : m.email, okLabel: self ? 'Leave' : 'Remove', danger: true }))) return
     await svc.del(`${base}/members/${m.id}`)
     if (self) { location.hash = ''; location.reload() } else members = await svc.get(`${base}/members`)
   })
+  const setAppCreation = (value) => run(async () => {
+    instance = await svc.patch('/instance', { appCreation: value })
+    session.canCreateApps = true // the owner always may
+    store.notify(value === 'anyone' ? 'Anyone signed in can create applications' : 'Only you create applications', 'success')
+  })
+  const transferOwnership = (e) => {
+    e.preventDefault()
+    run(async () => {
+      const email = newOwner.trim()
+      const ok = await confirmDialog({ title: 'Transfer the ownership', message: `${email} becomes the owner of this templaitor, and you lose the owner's powers (you keep your application memberships).`, okLabel: 'Transfer', danger: true })
+      if (!ok) return
+      await svc.post('/instance/owner', { email })
+      location.hash = ''
+      location.reload()
+    })
+  }
   const cancelInvitation = (i) => run(async () => { await svc.del(`${base}/invitations/${i.id}`); members = await svc.get(`${base}/members`) })
 
   const saveSmtp = (e) => {
@@ -112,38 +143,32 @@
     await svc.del(`${base}/keys/${k.id}`)
     keys = await svc.get(`${base}/keys`)
   })
+  const newClient = () => { clientForm = { name: '', scopes: { send: true, render: true, read: true }, source: 'key', key: '', jwksUri: '' } }
+  const createClient = (e) => {
+    e.preventDefault()
+    run(async () => {
+      const f = clientForm
+      const scopes = Object.keys(f.scopes).filter(k => f.scopes[k])
+      const c = await svc.post(`${base}/clients`, { name: f.name, scopes, ...(f.source === 'key' ? { keys: [f.key.trim()] } : { jwksUri: f.jwksUri.trim() }) })
+      clientForm = null
+      clients = await svc.get(`${base}/clients`)
+      store.notify(`API client ${c.name} registered`, 'success')
+    })
+  }
+  const toggleClient = (c) => run(async () => {
+    await svc.patch(`${base}/clients/${c.id}`, { enabled: !c.enabled })
+    clients = await svc.get(`${base}/clients`)
+  })
+  const deleteClient = (c) => run(async () => {
+    if (!(await confirmDialog({ title: 'Delete API client', message: `${c.name} (${c.id}) can no longer get access tokens; the ones it holds stop working.`, okLabel: 'Delete', danger: true }))) return
+    await svc.del(`${base}/clients/${c.id}`)
+    clients = await svc.get(`${base}/clients`)
+  })
   const copy = (text) => navigator.clipboard?.writeText(text).then(() => store.notify('Copied', 'success'))
 
   const showMessage = (m) => run(async () => { logDetail = await svc.get(`${base}/messages/${m.id}`) })
 
-  const saveName = () => run(async () => { await svc.patch('/auth/me', { name: userName }); session.user = { ...session.user, name: userName }; store.notify('Saved', 'success') })
-  const addPasskey = () => run(async () => {
-    const { startRegistration } = await import('@simplewebauthn/browser')
-    const { options, challengeId } = await svc.post('/auth/passkeys/register/options')
-    let response
-    try { response = await startRegistration({ optionsJSON: options }) } catch (e) {
-      throw new Error(e.name === 'NotAllowedError' ? 'Passkey creation was cancelled' : e.message)
-    }
-    await svc.post('/auth/passkeys/register', { challengeId, response, name: guessDevice() })
-    passkeys = await svc.get('/auth/passkeys')
-    store.notify('Passkey added', 'success')
-  })
-  const renamePasskey = (p) => run(async () => {
-    const name = await promptDialog({ title: 'Rename passkey', label: 'Name', value: p.name, okLabel: 'Save' })
-    if (!name) return
-    await svc.patch(`/auth/passkeys/${p.id}`, { name })
-    passkeys = await svc.get('/auth/passkeys')
-  })
-  const removePasskey = (p) => run(async () => {
-    if (!(await confirmDialog({ title: 'Remove passkey', message: p.name, okLabel: 'Remove', danger: true }))) return
-    await svc.del(`/auth/passkeys/${p.id}`)
-    passkeys = await svc.get('/auth/passkeys')
-  })
 
-  function guessDevice() {
-    const ua = navigator.userAgent
-    return /iPhone|iPad/.test(ua) ? 'iPhone / iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Passkey'
-  }
   const when = (t) => (t ? new Date(t).toLocaleString() : '—')
   const curl = (key) => `curl ${location.origin}/v1/send \\
   -H "Authorization: Bearer ${key}" \\
@@ -153,7 +178,7 @@
 
 <dialog bind:this={dialog} class="settings" aria-labelledby="settings-title" oncancel={(e) => { e.preventDefault(); open = false }}>
   <div class="dhead">
-    <h2 id="settings-title">{org?.name} <span class="muted role">· {org?.role}</span></h2>
+    <h2 id="settings-title">{app?.name} <span class="muted role">· {app?.role}</span></h2>
     <button class="ghost" aria-label="Close settings" onclick={() => (open = false)}><Icon name="x" size={16} /></button>
   </div>
   <div class="body">
@@ -161,33 +186,37 @@
       {#each TABS as [t, label]}
         <button class:active={tab === t} aria-current={tab === t ? 'page' : undefined} onclick={() => load(t)}>{label}</button>
       {/each}
+      <a class="out" href="/account/">Account <Icon name="external" size={12} /></a>
+      <button class="out" onclick={() => session.logout()}>Sign out</button>
     </nav>
     <section aria-live="polite">
       {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-      {#if tab === 'org'}
-        <h3>Organization</h3>
+      {#if tab === 'app'}
+        <h3>Application</h3>
         <label class="field"><span>Name</span>
-          <div class="row"><input bind:value={orgName} disabled={!session.isAdmin} /><button onclick={saveOrg} disabled={!session.isAdmin || busy || !orgName.trim()}>Save</button></div>
+          <div class="row"><input bind:value={applicationName} disabled={!session.isAdmin} /><button onclick={saveApp} disabled={!session.isAdmin || busy || !applicationName.trim()}>Save</button></div>
         </label>
-        <p class="muted">Slug <code>{org.slug}</code> · templates stored in <b>{org.storage === 'db' ? 'the database' : org.mapped ? 'a mapped folder' : 'a folder'}</b>.</p>
-        <h3>Your organizations</h3>
+        <p class="muted">Slug <code>{app.slug}</code> · templates stored in <b>{app.storage === 'db' ? 'the database' : app.mapped ? 'a mapped folder' : 'a folder'}</b>.</p>
+        <h3>Your applications</h3>
         <ul class="list">
-          {#each session.orgs as o}
+          {#each session.apps as o}
             <li><span>{o.name} <span class="muted">· {o.role}</span></span>
-              {#if o.id === org.id}<span class="muted">current</span>{:else}<button onclick={() => session.switchOrg(o.id)}>Switch</button>{/if}
+              {#if o.id === app.id}<span class="muted">current</span>{:else}<button onclick={() => session.switchApp(o.id)}>Switch</button>{/if}
             </li>
           {/each}
         </ul>
-        <button onclick={() => run(async () => {
-          const name = await promptDialog({ title: 'New organization', label: 'Name', okLabel: 'Create' })
-          if (!name) return
-          const o = await svc.post('/orgs', { name })
-          await session.switchOrg(o.id)
-        })}><Icon name="plus" size={13} /> New organization</button>
-        {#if org.role === 'owner'}
+        {#if session.canCreateApps}
+          <button onclick={() => run(async () => {
+            const name = await promptDialog({ title: 'New application', label: 'Name', okLabel: 'Create' })
+            if (!name) return
+            const o = await svc.post('/apps', { name })
+            await session.switchApp(o.id)
+          })}><Icon name="plus" size={13} /> New application</button>
+        {/if}
+        {#if session.canDeleteApp}
           <h3 class="danger-zone">Danger zone</h3>
-          <button class="danger" onclick={deleteOrg}>Delete organization</button>
+          <button class="danger" onclick={deleteApp}>Delete application</button>
         {/if}
 
       {:else if tab === 'members'}
@@ -200,10 +229,7 @@
                 <td>{m.email}{m.id === session.user.id ? ' (you)' : ''}</td>
                 <td>
                   {#if session.isAdmin && m.id !== session.user.id}
-                    <select aria-label={`Role of ${m.email}`} value={m.role} onchange={(e) => setRole(m, e.currentTarget.value)}>
-                      {#each ['viewer', 'editor', 'admin', ...(org.role === 'owner' ? ['owner'] : [])] as r}<option value={r}>{r}</option>{/each}
-                      {#if m.role === 'owner' && org.role !== 'owner'}<option value="owner">owner</option>{/if}
-                    </select>
+                    <Choice label={`Role of ${m.email}`} size="sm" value={m.role} options={ROLE_OPTIONS} disabled={busy} onchange={(r) => setRole(m, r)} />
                   {:else}{m.role}{/if}
                 </td>
                 <td>{#if session.isAdmin || m.id === session.user.id}<button class="ghost danger" onclick={() => removeMember(m)}>{m.id === session.user.id ? 'Leave' : 'Remove'}</button>{/if}</td>
@@ -221,12 +247,10 @@
           <h3>Invite</h3>
           <form class="row" onsubmit={invite}>
             <input type="email" required placeholder="email@company.com" aria-label="Email to invite" bind:value={inviteEmail} />
-            <select aria-label="Role" bind:value={inviteRole}>
-              {#each ['viewer', 'editor', 'admin', ...(org.role === 'owner' ? ['owner'] : [])] as r}<option value={r}>{r}</option>{/each}
-            </select>
+            <Choice label="Role" size="sm" bind:value={inviteRole} options={ROLE_OPTIONS} />
             <button class="primary" disabled={busy}>Invite</button>
           </form>
-          <p class="muted small">They sign in with that email (code or passkey) and join automatically. Roles: <b>viewer</b> reads and previews · <b>editor</b> edits and sends tests · <b>admin</b> manages members, SMTP and API keys · <b>owner</b> can delete the organization.</p>
+          <p class="muted small">They sign in with that email (code or passkey) and join automatically. Roles: <b>member</b> edits templates, sends tests and reads the send log · <b>admin</b> also manages the application, its members, SMTP and API keys. The owner of this templaitor administers every application.</p>
         {/if}
 
       {:else if tab === 'smtp' && smtp}
@@ -266,6 +290,53 @@
         <button onclick={createKey} disabled={busy}><Icon name="plus" size={13} /> New API key</button>
         <p class="muted small"><code>POST /v1/send</code> with <code>template</code> + <code>data</code> (hosted) or <code>subject</code> + <code>html</code> (raw) · <code>POST /v1/render</code> · <code>GET /v1/messages/:id</code> · <code>GET /v1/templates</code>.</p>
 
+        <h3>API clients <span class="muted small">(private_key_jwt)</span></h3>
+        <p class="muted small">Clients sign a short JWT with their private key and exchange it at <code>/oauth/token</code> for a 15-minute access token. Only the public key is stored here.</p>
+        <table>
+          <thead><tr><th scope="col">Name</th><th scope="col">Client ID</th><th scope="col">Scopes</th><th scope="col">Last used</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+          <tbody>
+            {#each clients as c}
+              <tr class:revoked={!c.enabled}>
+                <td>{c.name}{c.enabled ? '' : ' (disabled)'}</td>
+                <td><button class="ghost mono" title="Copy the client ID" onclick={() => copy(c.id)}>{c.id}</button></td>
+                <td>{c.scopes.join(' ')}</td>
+                <td>{when(c.lastUsedAt)}</td>
+                <td class="row">
+                  <button class="ghost" onclick={() => toggleClient(c)} disabled={busy}>{c.enabled ? 'Disable' : 'Enable'}</button>
+                  <button class="ghost danger" onclick={() => deleteClient(c)} disabled={busy}>Delete</button>
+                </td>
+              </tr>
+            {:else}<tr><td colspan="5" class="muted">No API clients</td></tr>{/each}
+          </tbody>
+        </table>
+        {#if clientForm}
+          <form class="client-form" onsubmit={createClient}>
+            <label class="field"><span>Name</span><input required maxlength="60" placeholder="billing backend" bind:value={clientForm.name} /></label>
+            <fieldset class="field">
+              <legend>Scopes</legend>
+              <div class="row">
+                <Checkbox bind:checked={clientForm.scopes.send}>send</Checkbox>
+                <Checkbox bind:checked={clientForm.scopes.render}>render</Checkbox>
+                <Checkbox bind:checked={clientForm.scopes.read}>read</Checkbox>
+              </div>
+            </fieldset>
+            <Choice label="Where its public key comes from" size="sm" bind:value={clientForm.source} options={SOURCE_OPTIONS} />
+            {#if clientForm.source === 'key'}
+              <label class="field"><span>Public key (PEM or JWK: RSA ≥ 2048, EC P-256 or Ed25519)</span>
+                <textarea required rows="5" class="mono" placeholder="-----BEGIN PUBLIC KEY-----" bind:value={clientForm.key}></textarea>
+              </label>
+            {:else}
+              <label class="field"><span>JWKS URL (https)</span><input type="url" required placeholder="https://example.com/.well-known/jwks.json" bind:value={clientForm.jwksUri} /></label>
+            {/if}
+            <div class="row">
+              <button class="primary" disabled={busy || !Object.values(clientForm.scopes).some(Boolean)}>Register client</button>
+              <button type="button" class="ghost" onclick={() => (clientForm = null)}>Cancel</button>
+            </div>
+          </form>
+        {:else}
+          <button onclick={newClient} disabled={busy}><Icon name="plus" size={13} /> New API client</button>
+        {/if}
+
       {:else if tab === 'log'}
         <h3>Send log <button class="ghost small" onclick={() => load('log')} aria-label="Refresh the send log" title="Refresh"><Icon name="refresh" size={13} /></button></h3>
         {#if logDetail}
@@ -294,24 +365,25 @@
           </table>
         {/if}
 
-      {:else if tab === 'account'}
-        <h3>Account</h3>
-        <p class="muted">{session.user.email}</p>
-        <label class="field"><span>Name</span>
-          <div class="row"><input bind:value={userName} /><button onclick={saveName} disabled={busy}>Save</button></div>
-        </label>
-        <h3>Passkeys</h3>
-        <p class="muted small">Sign in with your fingerprint, face or device PIN instead of an email code.</p>
+      {:else if tab === 'instance' && instance}
+        <h3>Who creates applications</h3>
+        <Choice label="Who creates applications" value={instance.appCreation} options={CREATION_OPTIONS} disabled={busy} onchange={setAppCreation} />
+        <p class="muted small">When anyone signed in may create applications, they become the admin of the ones they create and may delete them.</p>
+        <h3>Applications</h3>
         <ul class="list">
-          {#each passkeys as p}
-            <li><span><Icon name="key" size={13} /> {p.name} <span class="muted">· added {when(p.created_at)}{p.last_used_at ? ` · used ${when(p.last_used_at)}` : ''}</span></span>
-              <span><button class="ghost" onclick={() => renamePasskey(p)}>Rename</button><button class="ghost danger" onclick={() => removePasskey(p)}>Remove</button></span>
+          {#each instance.apps as o}
+            <li><span>{o.name} <span class="muted">· {o.slug} · {o.members} {o.members === 1 ? 'member' : 'members'}</span></span>
+              {#if o.id === app.id}<span class="muted">current</span>{:else}<button onclick={() => session.switchApp(o.id)}>Open</button>{/if}
             </li>
-          {:else}<li class="muted">No passkeys yet</li>{/each}
+          {/each}
         </ul>
-        <button onclick={addPasskey} disabled={busy || !window.PublicKeyCredential}><Icon name="plus" size={13} /> Add a passkey</button>
-        <h3>Session</h3>
-        <button onclick={() => session.logout()}>Sign out</button>
+        <h3 class="danger-zone">Transfer the ownership</h3>
+        <p class="muted small">The new owner needs an account here (they have signed in once). You can get the ownership back from the server with <code>templaitor owner --email …</code>.</p>
+        <form class="row" onsubmit={transferOwnership}>
+          <input type="email" required placeholder="new-owner@company.com" aria-label="Email of the new owner" bind:value={newOwner} />
+          <button class="danger" disabled={busy}>Transfer</button>
+        </form>
+
       {/if}
     </section>
   </div>
@@ -328,9 +400,16 @@
   nav { display: flex; flex-direction: column; gap: 2px; padding: 10px; border-right: 1px solid var(--border); background: var(--panel-2); }
   nav button { text-align: left; border-color: transparent; background: transparent; }
   nav button.active { background: var(--accent-soft); color: #3730a3; }
+  nav .out { text-align: left; border-color: transparent; background: transparent; padding: 4px 10px; color: #3f3f46; text-decoration: none; display: inline-flex; align-items: center; gap: 5px; }
+  nav a.out { margin-top: auto; }
+  nav a.out + .out { margin-top: 0; }
+  nav .out:hover { background: #f4f4f5; }
   section { padding: 4px 20px 20px; overflow: auto; }
   h3 { font-size: 13px; margin: 16px 0 8px; display: flex; align-items: center; gap: 6px; }
   .row { display: flex; gap: 6px; align-items: center; }
+  .client-form { display: grid; gap: 8px; margin: 8px 0; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); }
+  .client-form fieldset { border: 0; padding: 0; margin: 0; }
+  .client-form textarea { width: 100%; font-size: 12px; }
   .row input { flex: 1; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
   .span2 { grid-column: 1 / -1; }

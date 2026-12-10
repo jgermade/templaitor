@@ -111,7 +111,7 @@ npx templaitor new group/name --layout base.layout.mjml
 The repository root is a templaitor project too (`templaitor.config.yml` + `templates/`, starting as a copy of
 the demo): **those are the templates it deploys** (the Docker image and the Helm chart serve them in project
 mode) and the ones the **npm package** ships. `make up` opens them; `examples/demo` stays as the starter of
-new organizations in the hosted service.
+new applications in the hosted service.
 
 ### Use it as a library (the engine of another project)
 
@@ -516,7 +516,7 @@ PDF layout (or the other way round) gives a warning. A layout without `format:` 
 - **Preview / text**: rendered with the demo data (nunjucks, Jinja2 compatible) and the TXT version.
   The preview also opens in a new tab at a real URL, `/preview/<template>?lang=es` (`&version=v3` for a
   version, `&kind=component|layout`), which can be reloaded, bookmarked and shared (in the hosted service,
-  with members of the organization). It shows the saved files, so unsaved changes are saved first.
+  with members of the application). It shows the saved files, so unsaved changes are saved first.
 - **Code**: `.mjml`, `.yml`, `.json5`, layouts, partials and `links.yml` with a live preview.
 - **Versions** (top bar): save the current state of a template, component or layout as a **version** with a
   description, browse its versions (number, description, author, date), **compare** one with the draft or
@@ -524,7 +524,7 @@ PDF layout (or the other way round) gives a warning. A layout without `format:` 
   **git commit** of the document's own files (`.mjml`/`.yml`/`.json5`) — other changes you have staged are
   left alone, and commits made from the terminal show up as versions too. A project that is not in a
   repository gets a **Create a git repository** button (`git init`, a `.gitignore` for the compiled output
-  and a first version of every document). In the hosted service: git commits in the organization's folder
+  and a first version of every document). In the hosted service: git commits in the application's folder
   (`fs` storage, author = the signed-in user) or rows in the database (`db` storage).
 - **Compare**: the current draft (B) against a base (A) — the **saved files**, a **version** of the
   document, or **another template** (component, layout). Each side has its own language (e.g. `es` ↔ `en`) and its
@@ -551,19 +551,39 @@ use the PNGs (Gmail/Outlook do not display SVG).
 templaitor can also run on a server as a multi-user service: `templaitor serve` (Node ≥ 22.13). The local
 tools do not change: `templaitor editor`, `make up` and `compile` keep working as before (Node ≥ 20, no login).
 
+- **Setup and owner**: a service with no **owner** starts in **setup mode**. It prints a setup token (valid
+  for 1 hour; each start issues a new one) and `/setup/` asks for that token, the owner's email and the system
+  SMTP (the service's own emails: sign-in codes, invitations). A code is sent to that email *through that SMTP*,
+  which proves both; once it is verified, the owner is created, the SMTP is stored (password encrypted) and
+  the owner is signed in. Until then only `/setup/`, `/healthz` and the send API (`/v1/*`, so an upgraded
+  installation keeps sending) answer. Without a browser (Helm, CI): `owner: ops@example.com` /
+  `TEMPLAITOR_OWNER`. An `smtp` in `templaitor.server.yml` / env is used instead of the stored one.
 - **Login** without passwords: a 6-digit **code by email** (10 min, 5 attempts) or a **passkey** (WebAuthn).
   Sessions are `HttpOnly` cookies; cross-site writes are rejected.
-- **Organizations** with members and roles: `viewer` (reads and previews) · `editor` (edits, sends tests)
-  · `admin` (members, SMTP, API keys) · `owner` (deletes the organization). Invitations by email; `signup:
-  invite` only lets invited emails in. A new organization starts blank or from the demo project.
-- **Editor per organization**: the same editor, working on the organization's project; an organization
-  switcher and the settings (members, SMTP, API keys, send log, account and passkeys) are in the top bar.
-- **Template storage** (configurable): `fs` — a project folder per organization (`dataDir/orgs/<slug>`), or
+- **Roles**: the **owner** of the instance (exactly one) administers every application, decides who creates
+  applications (the owner, by default, or anyone signed in) and can hand the ownership over (also from the
+  server: `templaitor owner --email …`). Inside an application: `member` (edits templates, sends tests,
+  reads the send log) · `admin` (also members, SMTP, API keys). Upgraded installations map `owner`/`admin`
+  to `admin` and `editor`/`viewer` to `member`.
+- **Applications** with members and invitations by email; `signup: invite` only lets invited emails in. A new application starts blank or from the demo project.
+  Applications were called *organizations* before: `/orgs/*` still answers as a deprecated alias of `/apps/*`.
+- **API access**: API keys (`Bearer tpl_…`, full access) or **API clients with `private_key_jwt`**
+  (RFC 7523): the client keeps its private key and registers only the public one (PEM/JWK, or a `jwks_uri`).
+  It signs a short JWT, exchanges it at `POST /oauth/token` (client credentials) for a 15-minute access token
+  (`Bearer tplat_…`) limited to its scopes (`send`, `render`, `read`). Assertions are single-use (`jti`), `aud`
+  is the token endpoint, `none` and HMAC are refused; discovery at `/.well-known/oauth-authorization-server`.
+- **Console and editor**: the service's pages are a console: `/` (dashboard: your applications, a new
+  one), `/login/` (sign in; `?next=` comes back), `/account/` (name and passkeys) and `/setup/`. The editor
+  lives at **`/editor/`** and works on the active application's project; its top bar has the application
+  switcher and the settings (members, SMTP, API keys and clients, send log). Old `/#…` editor links open
+  `/editor/`.
+- **Template storage** (configurable): `fs` — a project folder per application (`dataDir/apps/<slug>`; an
+  installation from before the rename keeps its `dataDir/orgs`), or
   an existing folder such as a git checkout (`storage.projects`) — or `db` — the files live in the database
   and are materialized into a cache for the engine. **Template versions** follow the storage: with `fs`
-  each organization's folder is a git repository (created with the organization; the image includes git)
+  each application's folder is a git repository (created with the application; the image includes git)
   and versions are commits authored by the signed-in user; with `db` they are stored in the database.
-- **Sending service** with each organization's **SMTP** (SES, Postmark, Mailgun, Brevo, your own server…;
+- **Sending service** with each application's **SMTP** (SES, Postmark, Mailgun, Brevo, your own server…;
   the password is stored encrypted), a persistent **queue** with retries (30 s → 6 h, 6 attempts) and a
   **send log** (the HTML, text and attachments of sent messages are purged after `send.retentionDays`,
   30 by default; the metadata stays):
@@ -584,18 +604,18 @@ curl https://templaitor.example.com/v1/send -H "Authorization: Bearer tpl_…" -
 
 | Endpoint | |
 |---|---|
-| `POST /v1/send` | `template` + `lang` + `data` (+ `version`: `3` · `"v3"` · `"latest"` · a revision / version id — sends the template **as it was at that version**; without it, the current files) (hosted) or `subject` + `html` (+ `text`) (raw); `to`/`cc`/`bcc`, `replyTo`, `from` (same domain as the org's); `Idempotency-Key` header → `202 { id, status: "queued" }` |
+| `POST /v1/send` | `template` + `lang` + `data` (+ `version`: `3` · `"v3"` · `"latest"` · a revision / version id — sends the template **as it was at that version**; without it, the current files) (hosted) or `subject` + `html` (+ `text`) (raw); `to`/`cc`/`bcc`, `replyTo`, `from` (same domain as the app's); `Idempotency-Key` header → `202 { id, status: "queued" }` |
 | `POST /v1/render` | same body, returns `{ subject, html, text, attachments, version }` without sending |
 | `GET /v1/schema?template=` | the template's data contract as JSON Schema (what `data` must fulfil; otherwise `/v1/send` answers 422) |
 | `GET /v1/versions?template=` | versions of a hosted template: `{ number, rev, short, message, author, date }`, newest first |
 | `GET /v1/messages/:id` | `queued` · `sending` · `sent` · `failed`, attempts, last error, `version` used (`{ number, rev, short }` or `null`) |
-| `GET /v1/templates` | the organization's templates and languages |
+| `GET /v1/templates` | the application's templates and languages |
 
 - **Security**: PDFs are rendered in a **sandbox** (only `data:` URLs and the project's static files load:
   no `file:///…` of the server, no network). Web fonts are downloaded by templaitor itself from the hosts of the
   service's `pdf.fontHosts` (`TEMPLAITOR_PDF_FONT_HOSTS`; Google Fonts by default, `none` turns it off) and
   embedded; a project's own `pdf.fontHosts` is ignored there. Remote attachments can only reach public hosts (SSRF guard
-  checked at connection time); API keys, codes and session tokens are stored as HMAC hashes; per-org rate
+  checked at connection time); API keys, codes and session tokens are stored as HMAC hashes; per-app rate
   limit on sends.
 
 **Run it**: `make serve` (local trial; codes are printed in the terminal) or with Docker:
@@ -607,19 +627,19 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
 
 Put it behind a TLS reverse proxy (passkeys need HTTPS on the real domain). Configuration:
 `templaitor.server.yml` (see `templaitor.server.example.yml`) or `TEMPLAITOR_*` environment variables. Back
-up the data volume (SQLite database and organization projects). Plan: [`ROADMAP/2026-11-21/hosted-service.md`](ROADMAP/2026-11-21/hosted-service.md).
+up the data volume (SQLite database and application projects). Plan: [`ROADMAP/2026-11-21/hosted-service.md`](ROADMAP/2026-11-21/hosted-service.md).
 
 **Project mode — deploying this repository's templates**: with `TEMPLAITOR_PROJECT=<folder>` (or `project:`)
 the service serves **one** templaitor project — in the Docker image, `/app`: the templates of this repository —
-as the organization `project`: the send API (`/v1/send`, `/v1/render`, `/v1/versions`, `/v1/templates`) with
+as the application `project`: the send API (`/v1/send`, `/v1/render`, `/v1/versions`, `/v1/templates`) with
 API keys from `TEMPLAITOR_API_KEYS` (comma separated, ≥ 24 characters), the deployment's SMTP
-(`TEMPLAITOR_SMTP_*`) for the sends, owners from `TEMPLAITOR_ADMINS` (they sign in to see the send log, set
+(`TEMPLAITOR_SMTP_*`) for the sends, admins from `TEMPLAITOR_ADMINS` (they sign in to see the send log, set
 another SMTP or create more API keys), sign-up by invitation, and a **read-only** editor: the templates change
-in the repository and are deployed again. No other organizations can be created. The image has no `.git`, so
+in the repository and are deployed again. No other applications can be created. The image has no `.git`, so
 the version history goes in as a snapshot (`templaitor versions export` → `.templaitor/versions.json`; CI
 and `make docker` run it), and pinned versions keep working. `deploy/docker-compose.yml` and the Helm chart
 (`project.enabled`, `project.apiKeys`, `project.admins`) use project mode by default; set
-`TEMPLAITOR_PROJECT=` (empty) / `project.enabled=false` for the multi-organization service.
+`TEMPLAITOR_PROJECT=` (empty) / `project.enabled=false` for the multi-application service.
 
 ```bash
 docker run -p 3000:3000 -e TEMPLAITOR_SECRET=… -e TEMPLAITOR_PROJECT=/app \
@@ -663,19 +683,19 @@ src/engine/                compilation engine (ported from doomus-rs)
   snapshot.js              versions exported from git for deployments without .git (read-only store)
   message.js               a template rendered for one recipient (send API and library)
   commands.js · guard.js · resolver.js · render.js · project.js
-src/server/server.js       editor HTTP API + static files (local editor; reused per org by the service)
+src/server/server.js       editor HTTP API + static files (local editor; reused per app by the service)
 src/service/               hosted service (templaitor serve)
-  app.js                   routes: auth, organizations, org-scoped editor API, /v1 send API, editor SPA
+  app.js                   routes: auth, applications, app-scoped editor API, /v1 send API, editor SPA
   auth.js · mailer.js      email codes, passkeys (WebAuthn), sessions · service emails
   repo.js · db/            data access (portable SQL, async) · SQLite and Postgres adapters, migrations
-  storage.js · workspaces.js   fs/db template storage · one project + editor handler per org
+  storage.js · workspaces.js   fs/db template storage · one project + editor handler per app
   sender.js · netguard.js  send queue and SMTP delivery · SSRF-safe fetch for remote attachments
   versions.js              version store in the database (db storage)
 editor/                    Svelte 5 + Vite SPA (→ dist/editor)
   src/stores/editor.svelte.js   state: the source texts are the single source of truth
   src/lib/bridge.js             iframe script (selection, inline editing, serialization)
 templaitor.config.yml · templates/   this repository's templates (deployed and shipped in the package)
-examples/demo/             demo project (starter of new organizations)
+examples/demo/             demo project (starter of new applications)
 ```
 
 ## Website, CI and releases
@@ -684,7 +704,7 @@ examples/demo/             demo project (starter of new organizations)
   mobile). `make site` builds it into `dist/site`; `make screenshots` regenerates `site/screenshots/`
   from the demo project.
 - **API reference** (`/api/` of the site): `site/api/index.html` documents every HTTP endpoint — send API
-  (`/v1`), editor API (`/api`, `/preview`, `/static`), sign-in (`/auth`), organizations (`/orgs`) and
+  (`/v1`), editor API (`/api`, `/preview`, `/static`), sign-in (`/auth`), applications (`/apps`) and
   `/healthz`. A test fails when a route is added or removed without updating it.
 - **Editor demo** (`/demo/` of the site): the real editor and engine running in the browser, without a
   server. `npm run build:demo` (`vite.demo.config.js`) bundles `editor/demo`: Node built-ins are replaced by

@@ -1,8 +1,9 @@
 // Data access for the hosted service. All SQL lives here (portable: `?` placeholders, TEXT ids,
 // timestamps in ms) so each database adapter only has to provide get/all/run/exec/tx (async).
-import { randomId } from './crypto.js'
+import { randomId, randomToken } from './crypto.js'
 
-export const ROLES = ['viewer', 'editor', 'admin', 'owner']
+/** Roles inside an application (the instance owner is an implicit admin of every application) */
+export const ROLES = ['member', 'admin']
 export const roleAtLeast = (role, min) => ROLES.indexOf(role) >= ROLES.indexOf(min)
 
 const now = () => Date.now()
@@ -24,23 +25,37 @@ export function createRepo(db) {
     updateUser: (id, { name }) => db.run('UPDATE users SET name = ? WHERE id = ?', name, id),
     touchLogin: (id) => db.run('UPDATE users SET last_login_at = ? WHERE id = ?', now(), id),
 
+    // ── Instance owner and settings ──
+    owner: () => db.get('SELECT * FROM users WHERE is_owner = 1').then(numbers),
+    /** Makes `userId` the owner (there is exactly one: the previous owner, if any, stops being it) */
+    setOwner: (userId) => db.tx(async () => {
+      await db.run('UPDATE users SET is_owner = 0 WHERE is_owner = 1')
+      await db.run('UPDATE users SET is_owner = 1 WHERE id = ?', userId)
+    }),
+    setting: async (key) => json((await db.get('SELECT value FROM instance_settings WHERE key = ?', key))?.value, null),
+    setSetting: (key, value) => db.run(`INSERT INTO instance_settings (key, value, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, JSON.stringify(value), now()),
+    deleteSetting: (key) => db.run('DELETE FROM instance_settings WHERE key = ?', key),
+
     // ── Sessions ──
-    async createSession({ tokenHash, userId, ttlMs, userAgent = '', activeOrgId = null }) {
+    async createSession({ tokenHash, userId, ttlMs, userAgent = '', activeAppId = null }) {
       const id = randomId()
       const t = now()
-      await db.run('INSERT INTO sessions (id, token_hash, user_id, active_org_id, created_at, expires_at, last_seen_at, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        id, tokenHash, userId, activeOrgId, t, t + ttlMs, t, String(userAgent).slice(0, 200))
+      await db.run('INSERT INTO sessions (id, token_hash, user_id, active_app_id, created_at, expires_at, last_seen_at, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        id, tokenHash, userId, activeAppId, t, t + ttlMs, t, String(userAgent).slice(0, 200))
       return id
     },
     sessionByTokenHash: (hash) => db.get('SELECT * FROM sessions WHERE token_hash = ? AND expires_at > ?', hash, now()).then(numbers),
     touchSession: (id, ttlMs) => db.run('UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?', now(), now() + ttlMs, id),
-    setActiveOrg: (sessionId, orgId) => db.run('UPDATE sessions SET active_org_id = ? WHERE id = ?', orgId, sessionId),
+    setActiveApp: (sessionId, appId) => db.run('UPDATE sessions SET active_app_id = ? WHERE id = ?', appId, sessionId),
     deleteSession: (id) => db.run('DELETE FROM sessions WHERE id = ?', id),
     async deleteExpired() {
       const t = now()
       await db.run('DELETE FROM sessions WHERE expires_at <= ?', t)
       await db.run('DELETE FROM otp_codes WHERE expires_at <= ?', t - 24 * 3600e3)
       await db.run('DELETE FROM challenges WHERE expires_at <= ?', t)
+      await db.run('DELETE FROM oauth_tokens WHERE expires_at <= ?', t)
+      await db.run('DELETE FROM jwt_jti WHERE expires_at <= ?', t)
     },
 
     // ── One-time codes ──
@@ -79,47 +94,50 @@ export function createRepo(db) {
     renamePasskey: (userId, id, name) => db.run('UPDATE passkeys SET name = ? WHERE id = ? AND user_id = ?', name, id, userId),
     deletePasskey: (userId, id) => db.run('DELETE FROM passkeys WHERE id = ? AND user_id = ?', id, userId),
 
-    // ── Organizations ──
-    orgById: async (id) => parseOrg(await db.get('SELECT * FROM orgs WHERE id = ?', id)),
-    orgBySlug: async (slug) => parseOrg(await db.get('SELECT * FROM orgs WHERE slug = ?', slug)),
-    async createOrg({ name, slug, ownerId }) {
+    // ── Applications ──
+    appById: async (id) => parseApp(await db.get('SELECT * FROM apps WHERE id = ?', id)),
+    appBySlug: async (slug) => parseApp(await db.get('SELECT * FROM apps WHERE slug = ?', slug)),
+    async createApp({ name, slug, adminId }) {
       const id = randomId()
       await db.tx(async () => {
-        await db.run('INSERT INTO orgs (id, slug, name, created_at) VALUES (?, ?, ?, ?)', id, slug, name, now())
-        if (ownerId) await db.run('INSERT INTO memberships (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?)', id, ownerId, 'owner', now())
+        await db.run('INSERT INTO apps (id, slug, name, created_at) VALUES (?, ?, ?, ?)', id, slug, name, now())
+        if (adminId) await db.run('INSERT INTO memberships (app_id, user_id, role, created_at) VALUES (?, ?, ?, ?)', id, adminId, 'admin', now())
       })
-      return repo.orgById(id)
+      return repo.appById(id)
     },
-    renameOrg: (id, name) => db.run('UPDATE orgs SET name = ? WHERE id = ?', name, id),
-    setOrgSmtp: (id, smtp) => db.run('UPDATE orgs SET smtp = ? WHERE id = ?', JSON.stringify(smtp || {}), id),
-    deleteOrg: (id) => db.run('DELETE FROM orgs WHERE id = ?', id),
-    orgsOfUser: async (userId) => (await db.all(`SELECT o.*, m.role FROM memberships m JOIN orgs o ON o.id = m.org_id
-      WHERE m.user_id = ? ORDER BY o.name`, userId)).map(parseOrg),
+    renameApp: (id, name) => db.run('UPDATE apps SET name = ? WHERE id = ?', name, id),
+    setAppSmtp: (id, smtp) => db.run('UPDATE apps SET smtp = ? WHERE id = ?', JSON.stringify(smtp || {}), id),
+    deleteApp: (id) => db.run('DELETE FROM apps WHERE id = ?', id),
+    /** Applications of a user with their role in each: every application for the instance owner (admin) */
+    appsOfUser: async (userId) => (await db.all(`SELECT a.*, CASE WHEN u.is_owner = 1 THEN 'admin' ELSE m.role END AS role
+      FROM users u CROSS JOIN apps a LEFT JOIN memberships m ON m.app_id = a.id AND m.user_id = u.id
+      WHERE u.id = ? AND (u.is_owner = 1 OR m.user_id IS NOT NULL) ORDER BY a.name`, userId)).map(parseApp),
+    allApps: async () => (await db.all(`SELECT a.*, (SELECT COUNT(*) FROM memberships m WHERE m.app_id = a.id) AS members
+      FROM apps a ORDER BY a.name`)).map(a => ({ ...parseApp(a), members: Number(a.members) })),
 
     // ── Memberships and invitations ──
-    membership: (orgId, userId) => db.get('SELECT * FROM memberships WHERE org_id = ? AND user_id = ?', orgId, userId),
-    members: async (orgId) => (await db.all(`SELECT u.id, u.email, u.name, m.role, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id
-      WHERE m.org_id = ? ORDER BY u.email`, orgId)).map(numbers),
-    countOwners: async (orgId) => count(await db.get("SELECT COUNT(*) AS n FROM memberships WHERE org_id = ? AND role = 'owner'", orgId)),
-    addMember: (orgId, userId, role) => db.run(`INSERT INTO memberships (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT (org_id, user_id) DO NOTHING`, orgId, userId, role, now()),
-    setRole: (orgId, userId, role) => db.run('UPDATE memberships SET role = ? WHERE org_id = ? AND user_id = ?', role, orgId, userId),
-    removeMember: (orgId, userId) => db.run('DELETE FROM memberships WHERE org_id = ? AND user_id = ?', orgId, userId),
-    async invite({ orgId, email, role, invitedBy }) {
-      await db.run(`INSERT INTO invitations (id, org_id, email, role, invited_by, created_at) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (org_id, email) DO UPDATE SET role = excluded.role, accepted_at = NULL, created_at = excluded.created_at`,
-      randomId(), orgId, normEmail(email), role, invitedBy, now())
-      return numbers(await db.get('SELECT * FROM invitations WHERE org_id = ? AND email = ?', orgId, normEmail(email)))
+    membership: (appId, userId) => db.get('SELECT * FROM memberships WHERE app_id = ? AND user_id = ?', appId, userId),
+    members: async (appId) => (await db.all(`SELECT u.id, u.email, u.name, m.role, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id
+      WHERE m.app_id = ? ORDER BY u.email`, appId)).map(numbers),
+    addMember: (appId, userId, role) => db.run(`INSERT INTO memberships (app_id, user_id, role, created_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT (app_id, user_id) DO NOTHING`, appId, userId, role, now()),
+    setRole: (appId, userId, role) => db.run('UPDATE memberships SET role = ? WHERE app_id = ? AND user_id = ?', role, appId, userId),
+    removeMember: (appId, userId) => db.run('DELETE FROM memberships WHERE app_id = ? AND user_id = ?', appId, userId),
+    async invite({ appId, email, role, invitedBy }) {
+      await db.run(`INSERT INTO invitations (id, app_id, email, role, invited_by, created_at) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (app_id, email) DO UPDATE SET role = excluded.role, accepted_at = NULL, created_at = excluded.created_at`,
+      randomId(), appId, normEmail(email), role, invitedBy, now())
+      return numbers(await db.get('SELECT * FROM invitations WHERE app_id = ? AND email = ?', appId, normEmail(email)))
     },
-    invitations: async (orgId) => (await db.all('SELECT * FROM invitations WHERE org_id = ? AND accepted_at IS NULL ORDER BY created_at', orgId)).map(numbers),
+    invitations: async (appId) => (await db.all('SELECT * FROM invitations WHERE app_id = ? AND accepted_at IS NULL ORDER BY created_at', appId)).map(numbers),
     pendingInvitationsFor: (email) => db.all('SELECT * FROM invitations WHERE email = ? AND accepted_at IS NULL', normEmail(email)),
-    deleteInvitation: (orgId, id) => db.run('DELETE FROM invitations WHERE id = ? AND org_id = ?', id, orgId),
+    deleteInvitation: (appId, id) => db.run('DELETE FROM invitations WHERE id = ? AND app_id = ?', id, appId),
     /** Turns the pending invitations of an email into memberships */
     acceptInvitations(user) {
       return db.tx(async () => {
         const list = await repo.pendingInvitationsFor(user.email)
         for (const inv of list) {
-          await repo.addMember(inv.org_id, user.id, inv.role)
+          await repo.addMember(inv.app_id, user.id, inv.role)
           await db.run('UPDATE invitations SET accepted_at = ? WHERE id = ?', now(), inv.id)
         }
         return list.length
@@ -127,36 +145,77 @@ export function createRepo(db) {
     },
 
     // ── API keys ──
-    async createApiKey({ orgId, name, prefix, keyHash, createdBy }) {
+    async createApiKey({ appId, name, prefix, keyHash, createdBy }) {
       const id = randomId()
-      await db.run('INSERT INTO api_keys (id, org_id, name, prefix, key_hash, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        id, orgId, name, prefix, keyHash, createdBy, now())
-      return numbers(await db.get('SELECT id, org_id, name, prefix, created_at FROM api_keys WHERE id = ?', id))
+      await db.run('INSERT INTO api_keys (id, app_id, name, prefix, key_hash, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        id, appId, name, prefix, keyHash, createdBy, now())
+      return numbers(await db.get('SELECT id, app_id, name, prefix, created_at FROM api_keys WHERE id = ?', id))
     },
-    apiKeys: async (orgId) => (await db.all('SELECT id, name, prefix, created_at, last_used_at, revoked_at FROM api_keys WHERE org_id = ? ORDER BY created_at DESC', orgId)).map(numbers),
+    apiKeys: async (appId) => (await db.all('SELECT id, name, prefix, created_at, last_used_at, revoked_at FROM api_keys WHERE app_id = ? ORDER BY created_at DESC', appId)).map(numbers),
     apiKeyByPrefix: (prefix) => db.get('SELECT * FROM api_keys WHERE prefix = ? AND revoked_at IS NULL', prefix).then(numbers),
     touchApiKey: (id) => db.run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', now(), id),
-    revokeApiKey: (orgId, id) => db.run('UPDATE api_keys SET revoked_at = ? WHERE id = ? AND org_id = ? AND revoked_at IS NULL', now(), id, orgId),
+    revokeApiKey: (appId, id) => db.run('UPDATE api_keys SET revoked_at = ? WHERE id = ? AND app_id = ? AND revoked_at IS NULL', now(), id, appId),
+
+    // ── API clients (private_key_jwt) ──
+    async createApiClient({ appId, name, scopes, jwksUri, createdBy }) {
+      const id = `tplc_${randomToken(15).replace(/[^A-Za-z0-9]/g, '').slice(0, 16).padEnd(16, '0')}`
+      await db.run('INSERT INTO api_clients (id, app_id, name, scopes, jwks_uri, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        id, appId, name, scopes.join(' '), jwksUri ?? null, createdBy ?? null, now())
+      return repo.apiClient(id)
+    },
+    apiClient: async (id) => parseClient(await db.get('SELECT * FROM api_clients WHERE id = ?', id)),
+    apiClients: async (appId) => (await db.all('SELECT * FROM api_clients WHERE app_id = ? ORDER BY created_at DESC', appId)).map(parseClient),
+    async updateApiClient(id, { name, scopes, jwksUri, disabled }) {
+      const sets = []
+      const params = []
+      if (name !== undefined) { sets.push('name = ?'); params.push(name) }
+      if (scopes !== undefined) { sets.push('scopes = ?'); params.push(scopes.join(' ')) }
+      if (jwksUri !== undefined) { sets.push('jwks_uri = ?', 'jwks = NULL', 'jwks_fetched_at = NULL'); params.push(jwksUri) }
+      if (disabled !== undefined) { sets.push('disabled_at = ?'); params.push(disabled ? now() : null) }
+      if (sets.length) await db.run(`UPDATE api_clients SET ${sets.join(', ')} WHERE id = ?`, ...params, id)
+    },
+    deleteApiClient: (appId, id) => db.run('DELETE FROM api_clients WHERE id = ? AND app_id = ?', id, appId),
+    touchApiClient: (id) => db.run('UPDATE api_clients SET last_used_at = ? WHERE id = ?', now(), id),
+    cacheJwks: (id, jwks) => db.run('UPDATE api_clients SET jwks = ?, jwks_fetched_at = ? WHERE id = ?', JSON.stringify(jwks), now(), id),
+    clientKeys: async (clientId) => (await db.all('SELECT id, kid, jwk, created_at FROM api_client_keys WHERE client_id = ? ORDER BY created_at', clientId))
+      .map(k => ({ ...numbers(k), jwk: json(k.jwk, {}) })),
+    addClientKey: async (clientId, kid, jwk) => {
+      const id = randomId()
+      const r = await db.run('INSERT INTO api_client_keys (id, client_id, kid, jwk, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (client_id, kid) DO NOTHING',
+        id, clientId, kid, JSON.stringify(jwk), now())
+      return r.changes ? id : null
+    },
+    deleteClientKey: (clientId, id) => db.run('DELETE FROM api_client_keys WHERE id = ? AND client_id = ?', id, clientId),
+    /** Records an assertion id: false when it was already used (replay) */
+    useJti: async (clientId, jti, expiresAt) => (await db.run('INSERT INTO jwt_jti (client_id, jti, expires_at) VALUES (?, ?, ?) ON CONFLICT (client_id, jti) DO NOTHING',
+      clientId, jti, expiresAt)).changes === 1,
+    createAccessToken: ({ tokenHash, clientId, scopes, ttlMs }) => db.run('INSERT INTO oauth_tokens (token_hash, client_id, scopes, expires_at, created_at) VALUES (?, ?, ?, ?, ?)',
+      tokenHash, clientId, scopes.join(' '), now() + ttlMs, now()),
+    accessToken: async (tokenHash) => {
+      const row = await db.get('SELECT * FROM oauth_tokens WHERE token_hash = ? AND expires_at > ?', tokenHash, now())
+      return row ? { ...numbers(row), scopes: row.scopes.split(' ').filter(Boolean) } : null
+    },
+    revokeClientTokens: (clientId) => db.run('DELETE FROM oauth_tokens WHERE client_id = ?', clientId),
 
     // ── Messages (send queue + log) ──
     async enqueue(m) {
       const id = randomId()
       const t = now()
-      await db.run(`INSERT INTO messages (id, org_id, api_key_id, user_id, kind, template, template_version, locale, recipients, subject, payload, status,
-        attempts, next_attempt_at, idempotency_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)`,
-      id, m.orgId, m.apiKeyId ?? null, m.userId ?? null, m.kind, m.template ?? null, m.templateVersion ? JSON.stringify(m.templateVersion) : null,
+      await db.run(`INSERT INTO messages (id, app_id, api_key_id, api_client_id, user_id, kind, template, template_version, locale, recipients, subject, payload, status,
+        attempts, next_attempt_at, idempotency_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)`,
+      id, m.appId, m.apiKeyId ?? null, m.apiClientId ?? null, m.userId ?? null, m.kind, m.template ?? null, m.templateVersion ? JSON.stringify(m.templateVersion) : null,
       m.locale ?? null, JSON.stringify(m.recipients),
       m.subject || '', JSON.stringify(m.payload), t, m.idempotencyKey ?? null, t, t)
-      return repo.message(m.orgId, id)
+      return repo.message(m.appId, id)
     },
-    messageByIdempotencyKey: async (orgId, key) => parseMessage(await db.get('SELECT * FROM messages WHERE org_id = ? AND idempotency_key = ?', orgId, key)),
-    message: async (orgId, id) => parseMessage(await db.get('SELECT * FROM messages WHERE org_id = ? AND id = ?', orgId, id)),
-    async messages(orgId, { limit = 50, before = null, status = null } = {}) {
-      const rows = await db.all(`SELECT * FROM messages WHERE org_id = ?${before ? ' AND created_at < ?' : ''}${status ? ' AND status = ?' : ''}
-        ORDER BY created_at DESC LIMIT ?`, ...[orgId, before, status].filter(v => v != null), Math.min(Number(limit) || 50, 200))
+    messageByIdempotencyKey: async (appId, key) => parseMessage(await db.get('SELECT * FROM messages WHERE app_id = ? AND idempotency_key = ?', appId, key)),
+    message: async (appId, id) => parseMessage(await db.get('SELECT * FROM messages WHERE app_id = ? AND id = ?', appId, id)),
+    async messages(appId, { limit = 50, before = null, status = null } = {}) {
+      const rows = await db.all(`SELECT * FROM messages WHERE app_id = ?${before ? ' AND created_at < ?' : ''}${status ? ' AND status = ?' : ''}
+        ORDER BY created_at DESC LIMIT ?`, ...[appId, before, status].filter(v => v != null), Math.min(Number(limit) || 50, 200))
       return rows.map(parseMessage)
     },
-    countRecentSends: async (orgId, since) => count(await db.get('SELECT COUNT(*) AS n FROM messages WHERE org_id = ? AND created_at > ?', orgId, since)),
+    countRecentSends: async (appId, since) => count(await db.get('SELECT COUNT(*) AS n FROM messages WHERE app_id = ? AND created_at > ?', appId, since)),
     /** Claims the next due message (queued → sending). Postgres: safe with several instances (SKIP LOCKED) */
     async claimNext() {
       if (db.driver === 'postgres') {
@@ -183,33 +242,33 @@ export function createRepo(db) {
       WHERE status IN ('sent', 'failed') AND created_at < ? AND payload <> '{"purged":true}'`, now(), before)).changes,
 
     // ── Files (db storage driver) ──
-    files: (orgId) => db.all('SELECT path, hash FROM files WHERE org_id = ?', orgId),
-    /** Changes whenever a file of the org is added, changed or removed */
-    filesStamp: async (orgId) => {
-      const r = await db.get('SELECT COUNT(*) AS n, MAX(updated_at) AS m FROM files WHERE org_id = ?', orgId)
+    files: (appId) => db.all('SELECT path, hash FROM files WHERE app_id = ?', appId),
+    /** Changes whenever a file of the app is added, changed or removed */
+    filesStamp: async (appId) => {
+      const r = await db.get('SELECT COUNT(*) AS n, MAX(updated_at) AS m FROM files WHERE app_id = ?', appId)
       return `${Number(r?.n ?? 0)}:${Number(r?.m ?? 0)}`
     },
-    fileContents: (orgId) => db.all('SELECT path, content FROM files WHERE org_id = ?', orgId),
-    putFile: (orgId, path, content, hash) => db.run(`INSERT INTO files (org_id, path, content, hash, updated_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT (org_id, path) DO UPDATE SET content = excluded.content, hash = excluded.hash, updated_at = excluded.updated_at`,
-    orgId, path, content, hash, now()),
-    deleteFile: (orgId, path) => db.run('DELETE FROM files WHERE org_id = ? AND path = ?', orgId, path),
+    fileContents: (appId) => db.all('SELECT path, content FROM files WHERE app_id = ?', appId),
+    putFile: (appId, path, content, hash) => db.run(`INSERT INTO files (app_id, path, content, hash, updated_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (app_id, path) DO UPDATE SET content = excluded.content, hash = excluded.hash, updated_at = excluded.updated_at`,
+    appId, path, content, hash, now()),
+    deleteFile: (appId, path) => db.run('DELETE FROM files WHERE app_id = ? AND path = ?', appId, path),
 
     // ── Template versions (db storage) ──
-    versions: async (orgId, kind, docId, limit = 50) => (await db.all(`SELECT id, number, message, author_name, author_email, hash, created_at
-      FROM versions WHERE org_id = ? AND kind = ? AND doc_id = ? ORDER BY number DESC LIMIT ?`, orgId, kind, docId, Math.min(Number(limit) || 50, 200))).map(numbers),
-    versionByNumber: (orgId, kind, docId, number) => db.get('SELECT id FROM versions WHERE org_id = ? AND kind = ? AND doc_id = ? AND number = ?', orgId, kind, docId, number),
-    version: async (orgId, kind, docId, id) => parseVersion(await db.get('SELECT * FROM versions WHERE org_id = ? AND kind = ? AND doc_id = ? AND id = ?', orgId, kind, docId, id)),
+    versions: async (appId, kind, docId, limit = 50) => (await db.all(`SELECT id, number, message, author_name, author_email, hash, created_at
+      FROM versions WHERE app_id = ? AND kind = ? AND doc_id = ? ORDER BY number DESC LIMIT ?`, appId, kind, docId, Math.min(Number(limit) || 50, 200))).map(numbers),
+    versionByNumber: (appId, kind, docId, number) => db.get('SELECT id FROM versions WHERE app_id = ? AND kind = ? AND doc_id = ? AND number = ?', appId, kind, docId, number),
+    version: async (appId, kind, docId, id) => parseVersion(await db.get('SELECT * FROM versions WHERE app_id = ? AND kind = ? AND doc_id = ? AND id = ?', appId, kind, docId, id)),
     /** Next number of the document, assigned inside the transaction (UNIQUE guards concurrent saves) */
-    async createVersion({ orgId, kind, docId, message, authorName, authorEmail, files, hash }) {
+    async createVersion({ appId, kind, docId, message, authorName, authorEmail, files, hash }) {
       const id = randomId()
       await db.tx(async () => {
-        const last = await db.get('SELECT MAX(number) AS n FROM versions WHERE org_id = ? AND kind = ? AND doc_id = ?', orgId, kind, docId)
-        await db.run(`INSERT INTO versions (id, org_id, kind, doc_id, number, message, author_name, author_email, files, hash, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, orgId, kind, docId, Number(last?.n ?? 0) + 1, message, authorName || '', authorEmail || '',
+        const last = await db.get('SELECT MAX(number) AS n FROM versions WHERE app_id = ? AND kind = ? AND doc_id = ?', appId, kind, docId)
+        await db.run(`INSERT INTO versions (id, app_id, kind, doc_id, number, message, author_name, author_email, files, hash, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, appId, kind, docId, Number(last?.n ?? 0) + 1, message, authorName || '', authorEmail || '',
         JSON.stringify(files), hash, now())
       })
-      return repo.version(orgId, kind, docId, id)
+      return repo.version(appId, kind, docId, id)
     },
   }
   return repo
@@ -218,14 +277,17 @@ export function createRepo(db) {
 export const normEmail = (e) => String(e || '').trim().toLowerCase()
 
 // timestamps and counters as numbers (Postgres BIGINT may come back as strings)
-const NUMERIC = ['created_at', 'expires_at', 'last_seen_at', 'last_login_at', 'used_at', 'last_used_at', 'revoked_at', 'accepted_at',
+const NUMERIC = ['jwks_fetched_at', 'disabled_at', 'created_at', 'expires_at', 'last_seen_at', 'last_login_at', 'used_at', 'last_used_at', 'revoked_at', 'accepted_at',
   'attempts', 'counter', 'next_attempt_at', 'updated_at', 'sent_at']
 function numbers(row) {
   if (!row) return row ?? null
   for (const k of NUMERIC) if (row[k] != null && typeof row[k] !== 'number') row[k] = Number(row[k])
   return row
 }
-function parseOrg(o) {
+function parseClient(c) {
+  return c ? { ...numbers(c), scopes: String(c.scopes || '').split(' ').filter(Boolean), jwks: json(c.jwks, null) } : null
+}
+function parseApp(o) {
   return o ? { ...numbers(o), smtp: json(o.smtp, {}) } : null
 }
 function parsePasskey(p) {

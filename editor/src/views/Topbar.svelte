@@ -71,16 +71,24 @@
 </script>
 
 <header>
-  <div class="brand" title={store.project?.name}>
-    <img src={logo} width="22" height="22" alt="" />
-    <b>templ<span class="ai">ai</span>tor</b>
-  </div>
+  {#if session.isService}
+    <!-- hosted service: back to the console's dashboard -->
+    <a class="brand" href="/" title="Dashboard">
+      <img src={logo} width="22" height="22" alt="" />
+      <b>templ<span class="ai">ai</span>tor</b><span class="sr"> · dashboard</span>
+    </a>
+  {:else}
+    <div class="brand" title={store.project?.name}>
+      <img src={logo} width="22" height="22" alt="" />
+      <b>templ<span class="ai">ai</span>tor</b>
+    </div>
+  {/if}
 
   {#if session.isService}
-    <label class="org">
-      <span class="sr">Organization</span>
-      <select value={session.activeOrg?.id} onchange={(e) => session.switchOrg(e.currentTarget.value)} title="Organization">
-        {#each session.orgs as o}<option value={o.id}>{o.name}</option>{/each}
+    <label class="app">
+      <span class="sr">Application</span>
+      <select value={session.activeApp?.id} onchange={(e) => session.switchApp(e.currentTarget.value)} title="Application">
+        {#each session.apps as o}<option value={o.id}>{o.name}</option>{/each}
       </select>
     </label>
   {/if}
@@ -123,7 +131,7 @@
       {store.dirty ? 'Save' : 'Saved'}
     </button>
   {:else}
-    <span class="readonly" title={session.activeOrg?.readOnly ? "The templates of this deployment come from its repository" : "Your role in this organization is viewer"}>Read-only</span>
+    <span class="readonly" title="The templates of this deployment come from its repository">Read-only</span>
   {/if}
 
   <div class="flags" role="group" aria-label="Language">
@@ -150,7 +158,7 @@
     </a>
   {/if}
   {#if session.isService}
-    <button class="ghost account" onclick={() => (settingsOpen = true)} title="Organization and account settings" aria-label="Settings">
+    <button class="ghost account" onclick={() => (settingsOpen = true)} title="Application and account settings" aria-label="Settings">
       <span class="avatar" aria-hidden="true">{(session.user?.name || session.user?.email || '?').slice(0, 1).toUpperCase()}</span>
     </button>
     <ServiceSettings bind:open={settingsOpen} />
@@ -162,7 +170,8 @@
     height: 42px; display: flex; align-items: center; gap: 6px; padding: 0 0 0 14px;
     background: var(--panel); border-bottom: 3px solid #d4d4d8; flex: none;
   }
-  .brand { display: flex; align-items: center; gap: 7px; margin-right: 10px; font-size: 15px; letter-spacing: -.2px; }
+  .brand { display: flex; align-items: center; gap: 7px; margin-right: 10px; font-size: 15px; letter-spacing: -.2px; color: inherit; text-decoration: none; }
+  a.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
   .brand .ai { background: linear-gradient(90deg, #8b5cf6, #ec4899); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .path { position: relative; min-width: 0; }
   .link { display: flex; align-items: center; gap: 8px; border: 0; background: none; padding: 2px 4px; min-width: 0; }
@@ -177,7 +186,7 @@
   .back { font-size: 12px; color: var(--muted); }
   .dirty { color: var(--warn); font-size: 10px; }
   .spacer { flex: 1; }
-  .org select { max-width: 160px; font-size: 12px; padding: 3px 6px; }
+  .app select { max-width: 160px; font-size: 12px; padding: 3px 6px; }
   .readonly { font-size: 12px; color: #52525b; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
   .account { padding: 2px 8px; }
   .avatar { display: inline-grid; place-content: center; width: 24px; height: 24px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #ec4899); color: #fff; font-size: 12px; font-weight: 600; }
