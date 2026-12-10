@@ -12,6 +12,7 @@ Decisions (owner, 2026-12-10):
 | --- | --- |
 | Organizations | Kept, and renamed **applications** everywhere users see them (UI, docs, API). **owner** is an instance role; **admin** / **member** are roles inside each application |
 | `/history/` | The **send history** (log of sent messages), today a tab of the settings dialog |
+| API authentication | Besides API keys, **`private_key_jwt`** (client authentication with a signed JWT, RFC 7523) |
 
 ## Today
 
@@ -91,6 +92,42 @@ The rest is a new SPA, the **console**, which shares `src/shared` and the editor
 The settings dialog (`ServiceSettings.svelte`) is replaced by these pages; the editor's top bar links back to
 the dashboard.
 
+### API clients: `private_key_jwt`
+
+Besides API keys (a shared secret in every request), an application can register **API clients** that
+authenticate with `private_key_jwt` (OpenID Connect Core §9, RFC 7523). The client keeps a private key, and
+templaitor only stores the public one, so no secret that works for the API is ever stored or sent.
+
+Flow (OAuth 2.0 client credentials, the standard shape of `private_key_jwt`):
+
+1. The client signs a short JWT assertion with its private key: `iss` = `sub` = its `client_id`,
+   `aud` = the token endpoint URL, `exp` at most 5 minutes ahead, a unique `jti`.
+2. `POST /oauth/token` with `grant_type=client_credentials`,
+   `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`, `client_assertion=<JWT>` and
+   optionally `scope`.
+3. templaitor checks the signature against the client's registered keys (selected by `kid`), the claims, and
+   that the `jti` has not been used before (kept until the assertion expires). It answers
+   `{ access_token, token_type: "Bearer", expires_in: 900, scope }`.
+4. The client calls `/v1/*` with `Authorization: Bearer <access_token>`, as it does with an API key.
+
+Details:
+- **Keys**: per client, either pasted public keys (PEM or JWK; several, for rotation) or a **`jwks_uri`**
+  fetched through `safeFetch` (https only, cached, refreshed when an unknown `kid` arrives, at most once a
+  minute). Algorithms: RS256, PS256, ES256, EdDSA; `none` and HMAC are refused.
+- **Access tokens**: opaque, random, stored hashed, 15 minutes, revoked when the client is disabled or deleted.
+- **Scopes**: `send` (`/v1/send`), `render` (`/v1/render`), `read` (messages, templates, schema, versions).
+  A client is granted a set; it may request a subset. API keys keep full access, and can get scopes later
+  with the same names.
+- **Discovery**: `/.well-known/oauth-authorization-server` (RFC 8414) with the token endpoint,
+  `token_endpoint_auth_methods_supported: ["private_key_jwt"]` and the accepted algorithms.
+- **Admin**: in `/admin/`, *API access* lists API keys and API clients. A client has a name, a `client_id`,
+  keys or `jwks_uri`, scopes, enabled or disabled, and when it was last used. The send log records which key or
+  client sent each message.
+- **Library**: [`jose`](https://github.com/panva/jose) (no dependencies, maintained, used widely) for JWS/JWK
+  verification and JWKS fetching through our own fetch.
+- **Errors**: RFC 6749 shapes (`invalid_client`, `invalid_grant`, `invalid_scope`) with no detail about which
+  check failed. Server logs record the reason.
+
 ### Naming: applications
 
 "Organization" becomes **application** for users: UI, docs, error messages, the console's paths and the JSON
@@ -110,12 +147,18 @@ organizations and does not change.
 2. **Roles** — migration of memberships to admin / member; checks in `app.js` (`orgFor`, `editorRequest`,
    invitations, role changes); owner as implicit admin of every app; app-creation policy; ownership transfer;
    tests.
-3. **Console and routing** — second Vite entry (`console/`), routing (`/editor/` for the editor, the console
+3. **API clients (`private_key_jwt`)** — tables (`api_clients`, `api_client_keys`, `oauth_tokens`,
+   `jwt_jti`), `/oauth/token`, discovery, `/v1/*` accepting access tokens next to API keys, scopes, `jwks_uri`
+   fetching and caching, app routes to manage clients; tests (valid assertion, wrong `aud`, expired, replayed
+   `jti`, unknown `kid`, key rotation through `jwks_uri`, `alg: none`/HS256 refused, disabled client, scope
+   checks).
+4. **Console and routing** — second Vite entry (`console/`), routing (`/editor/` for the editor, the console
    for the rest); `/login/`, `/setup/`, dashboard, `/account/`.
-4. **`/history/` and `/admin/`** — move the dialog's tabs to pages; history filters, detail, retry
+5. **`/history/` and `/admin/`** — move the dialog's tabs to pages (*API access* with keys and clients); history filters, detail, retry
    (`POST /apps/:id/messages/:mid/retry`); instance admin for the owner; dashboard stats
    (`GET /apps/:id/stats`).
-5. **Docs and release** — README (setup, roles, pages), `templaitor.server.example.yml`, Helm notes (the token is
+6. **Docs and release** — README (setup, roles, pages, `private_key_jwt` with a client example in Node and
+   Python), `templaitor.server.example.yml`, Helm notes (the token is
    in the pod log), RECORD.
 
 ```mermaid
@@ -133,8 +176,12 @@ gantt
     section Roles
     Memberships to admin and member        :b1, after a5, 1d
     Owner powers and ownership transfer    :b2, after b1, 1d
+    section API clients
+    Clients, keys, jwks_uri and tokens     :j1, after b2, 2d
+    Token endpoint, scopes and discovery   :j2, after j1, 2d
+    Tests                                  :j3, after j2, 1d
     section Console
-    Console entry and routing              :c1, after b2, 2d
+    Console entry and routing              :c1, after j3, 2d
     Login, dashboard and account           :c2, after c1, 2d
     section History and admin
     History with filters, detail, retry    :d1, after c2, 2d
@@ -144,6 +191,10 @@ gantt
 ```
 
 ## Risks and notes
+
+- **`private_key_jwt` security**: assertions are short-lived and single-use (`jti`), and `aud` is the exact token
+  endpoint URL, so `baseUrl` must be right behind proxies. Weak algorithms are refused, and `jwks_uri` goes
+  through `safeFetch` (no private networks), the same as remote attachments.
 
 - **Token in logs**: logs are often shipped elsewhere, so the token expires after an hour, can be used only
   once, and is useless once an owner exists.
