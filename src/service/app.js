@@ -16,7 +16,6 @@ import { listVersions } from '../engine/versions.js'
 import { templateSchema } from '../engine/message.js'
 import { setPdfSandbox } from '../engine/pdf.js'
 import { createSetup, storedSmtp } from './setup.js'
-import { setupPage } from './setup-page.js'
 import { createOAuth, parseScopes, parsePublicKey, checkJwksUri } from './oauth.js'
 
 const EDITOR_DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist/editor')
@@ -465,6 +464,11 @@ export async function createService(config, { transportFactory, mailTransportFac
         res.setHeader('Deprecation', 'true')
         res.setHeader('Link', `<${url.pathname}>; rel="successor-version"`)
       }
+      // the editor lives at /editor/: its relative calls (api/, static/, preview/, auth/) reach the root routes
+      if (/^\/editor\/(api|static|preview|auth)\//.test(url.pathname)) {
+        url.pathname = url.pathname.slice(7)
+        req.url = url.pathname + url.search // (the workspace's handler reads req.url)
+      }
       // the send API and the token endpoint take no cookies (bearer tokens, client assertions)
       const isApiV1 = url.pathname.startsWith('/v1/') || url.pathname === '/oauth/token' || url.pathname.startsWith('/.well-known/')
       // cookie-authenticated writes must come from our own origin (CSRF)
@@ -479,10 +483,11 @@ export async function createService(config, { transportFactory, mailTransportFac
       if (url.pathname === '/setup' || url.pathname === '/setup/') {
         if (req.method !== 'GET') throw httpError(404, 'Route not found')
         if (!inSetup) return redirect(res, '/')
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
-        return res.end(setupPage({ appName: config.appName }))
+        return serveConsole(res, `Set up ${config.appName}`)
       }
-      if (inSetup && !isApiV1 && url.pathname !== '/healthz' && !url.pathname.startsWith('/setup/')) {
+      // (the setup page needs the console's scripts and styles)
+      const consoleAsset = req.method === 'GET' && (url.pathname.startsWith('/assets/') || url.pathname === '/favicon.svg')
+      if (inSetup && !isApiV1 && !consoleAsset && url.pathname !== '/healthz' && !url.pathname.startsWith('/setup/')) {
         const json = /^\/(api|auth|apps|static|preview)(\/|$)/.test(url.pathname) || req.method !== 'GET'
         if (!json) return redirect(res, '/setup/')
         return sendJson(res, { error: 'This templaitor is not set up yet: open /setup/ to claim it', setup: true }, 503)
@@ -505,13 +510,56 @@ export async function createService(config, { transportFactory, mailTransportFac
         if (!res.headersSent) sendJson(res, out, ctx.status)
         return
       }
-      if (req.method === 'GET' && !isApiV1 && !url.pathname.startsWith('/auth/') && !url.pathname.startsWith('/apps')) return serveEditor(res, url.pathname, editorDist)
+      if (req.method === 'GET' && !isApiV1 && !/^\/(auth|apps|api|instance|oauth|setup)(\/|$)/.test(url.pathname)) return servePage(ctx, url)
       throw httpError(404, 'Route not found')
     } catch (err) {
       if (!err.status) log?.(err)
       if (!res.headersSent) sendJson(res, { error: err.status ? err.message : 'Internal error', ...(err.status && err.details ? { details: err.details } : {}) }, err.status || 500)
       else res.end()
     }
+  }
+
+  // ── pages: the editor at /editor/, the console everywhere else ──
+  /** Console pages → whether they need a session (the console shows its own "not found" for other paths) */
+  const CONSOLE_PAGES = { '/': true, '/account/': true, '/login/': false }
+  function servePage(ctx, url) {
+    const { res } = ctx
+    const p = url.pathname
+    const signIn = (next) => redirect(res, `/login/?next=${encodeURIComponent(next)}`)
+    if (p === '/editor') return redirect(res, '/editor/')
+    if (p.startsWith('/editor/')) {
+      const rest = p.slice('/editor'.length)
+      const isAsset = /\.[a-z0-9]+$/i.test(rest)
+      if (!isAsset && !ctx.auth) return signIn('/editor/')
+      return serveEditor(res, rest, editorDist)
+    }
+    if (p.startsWith('/assets/') || p === '/favicon.svg') return serveEditor(res, p, editorDist)
+    // `/login` → `/login/`
+    if (!p.endsWith('/') && CONSOLE_PAGES[`${p}/`] !== undefined) return redirect(res, `${p}/${url.search}`)
+    if (p === '/login/' && ctx.auth) {
+      const next = url.searchParams.get('next') || '/'
+      return redirect(res, /^\/(?![/\\])/.test(next) ? next : '/') // a path of this site only
+    }
+    if (CONSOLE_PAGES[p] && !ctx.auth) return signIn(p)
+    if (CONSOLE_PAGES[p] === undefined) {
+      if (!ctx.auth) return signIn(p)
+      return serveConsole(res, `Page not found · ${config.appName}`, 404)
+    }
+    return serveConsole(res, `${p === '/login/' ? 'Sign in' : p === '/account/' ? 'Account' : 'Dashboard'} · ${config.appName}`)
+  }
+
+  /** The console's page (built with the editor): `<base href="/">` makes its relative assets work on every path */
+  function serveConsole(res, title, status = 200) {
+    const file = path.join(editorDist, 'console.html')
+    if (!fs.existsSync(file)) {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
+      return res.end('The console is not built: run `npm run build`')
+    }
+    const html = fs.readFileSync(file, 'utf8')
+      .replace('<head>', '<head>\n  <base href="/" />')
+      .replace(/<title>[^<]*<\/title>/, `<title>${escapeHtml(title)}</title>`)
+    res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
+    res.end(html)
   }
 
   async function editorRequest(ctx, url) {

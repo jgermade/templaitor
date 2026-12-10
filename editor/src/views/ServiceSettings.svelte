@@ -2,7 +2,7 @@
   import Checkbox from '../components/Checkbox.svelte'
   import Choice from '../components/Choice.svelte'
   import Icon from '../components/Icon.svelte'
-  // Hosted service settings: application, members, SMTP, API keys, send log and account (passkeys).
+  // Hosted service settings: application, members, SMTP, API access, send log (the account is at /account/).
   import { session, svc } from '../lib/service.svelte.js'
   import { confirmDialog, promptDialog } from '../lib/dialogs.svelte.js'
   import { store } from '../stores/editor.svelte.js'
@@ -21,7 +21,6 @@
     ...(session.isAdmin ? [['smtp', 'SMTP'], ['keys', 'API access']] : []),
     ['log', 'Send log'],
     ...(session.isOwner ? [['instance', 'Instance']] : []),
-    ['account', 'Account'],
   ])
   const ROLE_OPTIONS = [
     { value: 'member', label: 'Member', icon: 'pencil', title: 'Edits templates and reads the send log' },
@@ -39,9 +38,7 @@
   let newKey = $state(null)
   let log = $state([])
   let logDetail = $state(null)
-  let passkeys = $state([])
   let applicationName = $state('')
-  let userName = $state('')
   let inviteEmail = $state('')
   let inviteRole = $state('member')
   let instance = $state(null)
@@ -74,7 +71,6 @@
       if (t === 'keys') { keys = await svc.get(`${base}/keys`); clients = await svc.get(`${base}/clients`); clientForm = null }
       if (t === 'log') log = await svc.get(`${base}/messages?limit=100`)
       if (t === 'instance') instance = await svc.get('/instance')
-      if (t === 'account') { passkeys = await svc.get('/auth/passkeys'); userName = session.user.name }
     })
   }
 
@@ -172,34 +168,7 @@
 
   const showMessage = (m) => run(async () => { logDetail = await svc.get(`${base}/messages/${m.id}`) })
 
-  const saveName = () => run(async () => { await svc.patch('/auth/me', { name: userName }); session.user = { ...session.user, name: userName }; store.notify('Saved', 'success') })
-  const addPasskey = () => run(async () => {
-    const { startRegistration } = await import('@simplewebauthn/browser')
-    const { options, challengeId } = await svc.post('/auth/passkeys/register/options')
-    let response
-    try { response = await startRegistration({ optionsJSON: options }) } catch (e) {
-      throw new Error(e.name === 'NotAllowedError' ? 'Passkey creation was cancelled' : e.message)
-    }
-    await svc.post('/auth/passkeys/register', { challengeId, response, name: guessDevice() })
-    passkeys = await svc.get('/auth/passkeys')
-    store.notify('Passkey added', 'success')
-  })
-  const renamePasskey = (p) => run(async () => {
-    const name = await promptDialog({ title: 'Rename passkey', label: 'Name', value: p.name, okLabel: 'Save' })
-    if (!name) return
-    await svc.patch(`/auth/passkeys/${p.id}`, { name })
-    passkeys = await svc.get('/auth/passkeys')
-  })
-  const removePasskey = (p) => run(async () => {
-    if (!(await confirmDialog({ title: 'Remove passkey', message: p.name, okLabel: 'Remove', danger: true }))) return
-    await svc.del(`/auth/passkeys/${p.id}`)
-    passkeys = await svc.get('/auth/passkeys')
-  })
 
-  function guessDevice() {
-    const ua = navigator.userAgent
-    return /iPhone|iPad/.test(ua) ? 'iPhone / iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Passkey'
-  }
   const when = (t) => (t ? new Date(t).toLocaleString() : '—')
   const curl = (key) => `curl ${location.origin}/v1/send \\
   -H "Authorization: Bearer ${key}" \\
@@ -217,6 +186,8 @@
       {#each TABS as [t, label]}
         <button class:active={tab === t} aria-current={tab === t ? 'page' : undefined} onclick={() => load(t)}>{label}</button>
       {/each}
+      <a class="out" href="/account/">Account <Icon name="external" size={12} /></a>
+      <button class="out" onclick={() => session.logout()}>Sign out</button>
     </nav>
     <section aria-live="polite">
       {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -413,24 +384,6 @@
           <button class="danger" disabled={busy}>Transfer</button>
         </form>
 
-      {:else if tab === 'account'}
-        <h3>Account</h3>
-        <p class="muted">{session.user.email}</p>
-        <label class="field"><span>Name</span>
-          <div class="row"><input bind:value={userName} /><button onclick={saveName} disabled={busy}>Save</button></div>
-        </label>
-        <h3>Passkeys</h3>
-        <p class="muted small">Sign in with your fingerprint, face or device PIN instead of an email code.</p>
-        <ul class="list">
-          {#each passkeys as p}
-            <li><span><Icon name="key" size={13} /> {p.name} <span class="muted">· added {when(p.created_at)}{p.last_used_at ? ` · used ${when(p.last_used_at)}` : ''}</span></span>
-              <span><button class="ghost" onclick={() => renamePasskey(p)}>Rename</button><button class="ghost danger" onclick={() => removePasskey(p)}>Remove</button></span>
-            </li>
-          {:else}<li class="muted">No passkeys yet</li>{/each}
-        </ul>
-        <button onclick={addPasskey} disabled={busy || !window.PublicKeyCredential}><Icon name="plus" size={13} /> Add a passkey</button>
-        <h3>Session</h3>
-        <button onclick={() => session.logout()}>Sign out</button>
       {/if}
     </section>
   </div>
@@ -447,6 +400,10 @@
   nav { display: flex; flex-direction: column; gap: 2px; padding: 10px; border-right: 1px solid var(--border); background: var(--panel-2); }
   nav button { text-align: left; border-color: transparent; background: transparent; }
   nav button.active { background: var(--accent-soft); color: #3730a3; }
+  nav .out { text-align: left; border-color: transparent; background: transparent; padding: 4px 10px; color: #3f3f46; text-decoration: none; display: inline-flex; align-items: center; gap: 5px; }
+  nav a.out { margin-top: auto; }
+  nav a.out + .out { margin-top: 0; }
+  nav .out:hover { background: #f4f4f5; }
   section { padding: 4px 20px 20px; overflow: auto; }
   h3 { font-size: 13px; margin: 16px 0 8px; display: flex; align-items: center; gap: 6px; }
   .row { display: flex; gap: 6px; align-items: center; }

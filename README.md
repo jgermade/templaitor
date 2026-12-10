@@ -572,8 +572,11 @@ tools do not change: `templaitor editor`, `make up` and `compile` keep working a
   It signs a short JWT, exchanges it at `POST /oauth/token` (client credentials) for a 15-minute access token
   (`Bearer tplat_…`) limited to its scopes (`send`, `render`, `read`). Assertions are single-use (`jti`), `aud`
   is the token endpoint, `none` and HMAC are refused; discovery at `/.well-known/oauth-authorization-server`.
-- **Editor per application**: the same editor, working on the application's project; an application
-  switcher and the settings (members, SMTP, API keys and clients, send log, account and passkeys) are in the top bar.
+- **Console and editor**: the service's pages are a console: `/` (dashboard: your applications, a new
+  one), `/login/` (sign in; `?next=` comes back), `/account/` (name and passkeys) and `/setup/`. The editor
+  lives at **`/editor/`** and works on the active application's project; its top bar has the application
+  switcher and the settings (members, SMTP, API keys and clients, send log). Old `/#…` editor links open
+  `/editor/`.
 - **Template storage** (configurable): `fs` — a project folder per application (`dataDir/apps/<slug>`; an
   installation from before the rename keeps its `dataDir/orgs`), or
   an existing folder such as a git checkout (`storage.projects`) — or `db` — the files live in the database

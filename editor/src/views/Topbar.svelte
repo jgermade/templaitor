@@ -71,10 +71,18 @@
 </script>
 
 <header>
-  <div class="brand" title={store.project?.name}>
-    <img src={logo} width="22" height="22" alt="" />
-    <b>templ<span class="ai">ai</span>tor</b>
-  </div>
+  {#if session.isService}
+    <!-- hosted service: back to the console's dashboard -->
+    <a class="brand" href="/" title="Dashboard">
+      <img src={logo} width="22" height="22" alt="" />
+      <b>templ<span class="ai">ai</span>tor</b><span class="sr"> · dashboard</span>
+    </a>
+  {:else}
+    <div class="brand" title={store.project?.name}>
+      <img src={logo} width="22" height="22" alt="" />
+      <b>templ<span class="ai">ai</span>tor</b>
+    </div>
+  {/if}
 
   {#if session.isService}
     <label class="app">
@@ -162,7 +170,8 @@
     height: 42px; display: flex; align-items: center; gap: 6px; padding: 0 0 0 14px;
     background: var(--panel); border-bottom: 3px solid #d4d4d8; flex: none;
   }
-  .brand { display: flex; align-items: center; gap: 7px; margin-right: 10px; font-size: 15px; letter-spacing: -.2px; }
+  .brand { display: flex; align-items: center; gap: 7px; margin-right: 10px; font-size: 15px; letter-spacing: -.2px; color: inherit; text-decoration: none; }
+  a.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
   .brand .ai { background: linear-gradient(90deg, #8b5cf6, #ec4899); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .path { position: relative; min-width: 0; }
   .link { display: flex; align-items: center; gap: 8px; border: 0; background: none; padding: 2px 4px; min-width: 0; }

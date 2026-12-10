@@ -57,7 +57,7 @@ async function startService(overrides = {}, pgAdminUrl = null) {
   const server = http.createServer()
   await new Promise(r => server.listen(0, '127.0.0.1', r))
   const baseUrl = `http://127.0.0.1:${server.address().port}`
-  const config = loadServiceConfig({ cwd: dataDir, env: {}, overrides: { secret: SECRET, dataDir, baseUrl, owner: 'owner@example.com', ...overrides } })
+  const config = loadServiceConfig({ cwd: dataDir, env: {}, overrides: { secret: SECRET, dataDir, baseUrl, owner: 'owner@example.com', trustProxy: true, ...overrides } })
   // service emails (codes, invitations): recorded with the SMTP they went through; host down.example.com fails
   const mails = []
   const mailTransportFactory = (smtp) => ({
@@ -115,11 +115,18 @@ function client(svc) {
     put: (u, b = {}, h) => call('PUT', u, b, h),
     patch: (u, b = {}, h) => call('PATCH', u, b, h),
     del: (u, b = {}, h) => call('DELETE', u, b, h),
+    /** A page as the browser gets it (no redirects followed) */
+    async page(url) {
+      const res = await fetch(svc.baseUrl + url, { redirect: 'manual', headers: { Cookie: Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ') } })
+      return { status: res.status, location: res.headers.get('location'), type: res.headers.get('content-type') || '', text: await res.text() }
+    },
     async login(email) {
-      assert.equal((await call('POST', '/auth/code', { email })).status, 200)
+      // (each sign-in from its own address: the per-IP limit of sign-in codes is not what these tests check)
+      const ip = { 'X-Forwarded-For': `10.0.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` }
+      assert.equal((await call('POST', '/auth/code', { email }, ip)).status, 200)
       const mail = svc.service.mailer.outbox.findLast(m => m.to === email)
       const code = mail.text.match(/\b(\d{6})\b/)[1]
-      const r = await call('POST', '/auth/code/verify', { email, code })
+      const r = await call('POST', '/auth/code/verify', { email, code }, ip)
       assert.equal(r.status, 200, JSON.stringify(r.data))
     },
   }
@@ -254,9 +261,48 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal((await ada.get('/instance')).status, 403)
   })
 
+  test(`service (${driver}): pages — the console (login, dashboard, account) and the editor at /editor/`, async () => {
+    const c = client(svc)
+    // signed out: every page sends to the sign-in page, which comes back afterwards
+    assert.equal((await c.page('/')).location, '/login/?next=%2F')
+    assert.equal((await c.page('/account/')).location, '/login/?next=%2Faccount%2F')
+    assert.equal((await c.page('/editor/')).location, '/login/?next=%2Feditor%2F')
+    assert.equal((await c.page('/login')).location, '/login/')
+    assert.equal((await c.page('/editor')).location, '/editor/')
+    const login = await c.page('/login/')
+    assert.equal(login.status, 200)
+    assert.match(login.text, /<base href="\/" \/>/)
+    assert.match(login.text, /<title>Sign in · templaitor<\/title>/)
+    // the console's and the editor's scripts load without a session
+    const consoleJs = login.text.match(/src="\.\/(assets\/console-[^"]+\.js)"/)[1]
+    assert.match((await c.page(`/${consoleJs}`)).type, /javascript/)
+
+    await c.login('pat@example.com')
+    assert.equal((await c.page('/login/?next=/editor/')).location, '/editor/')
+    assert.equal((await c.page('/login/?next=//evil.example/')).location, '/', 'no open redirect')
+    assert.equal((await c.page('/login/?next=/\\evil.example/')).location, '/', 'no open redirect')
+    assert.match((await c.page('/')).text, /<title>Dashboard · templaitor<\/title>/)
+    assert.match((await c.page('/account/')).text, /<title>Account · templaitor<\/title>/)
+    const missing = await c.page('/nothing-here/')
+    assert.equal(missing.status, 404)
+    assert.match(missing.text, /Page not found/)
+    // the editor, and its relative API calls under /editor/
+    const editor = await c.page('/editor/')
+    assert.equal(editor.status, 200)
+    const editorJs = editor.text.match(/src="\.\/(assets\/index-[^"]+\.js)"/)[1]
+    assert.match((await c.page(`/editor/${editorJs}`)).type, /javascript/)
+    await c.post('/apps', { name: 'Pages' })
+    const viaEditor = await c.get('/editor/api/templates')
+    assert.deepEqual(viaEditor.data.map?.(t => t.id), ['general/welcome'], `${viaEditor.status} ${viaEditor.headers.get('content-type')} ${String(viaEditor.data).slice(0, 200)}`)
+    assert.equal((await c.get('/editor/auth/session')).data.user.email, 'pat@example.com')
+    // JSON routes stay JSON
+    assert.equal((await c.get('/apps/nope')).status, 404)
+    assert.match((await c.page('/api/nope')).type, /json/)
+  })
+
   test(`service (${driver}): API clients with private_key_jwt — token endpoint, scopes, replay, rotation, revocation`, async () => {
     const ada = client(svc)
-    await ada.login('ada@example.com')
+    await ada.login('jo@example.com')
     const app = (await ada.post('/apps', { name: 'Jwt Co' })).data
     await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.jwt.test', from: 'Jwt <no-reply@jwt.test>' })
     const tokenUrl = `${svc.baseUrl}/oauth/token`
