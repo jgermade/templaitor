@@ -5,9 +5,7 @@
   import Flag from '../components/Flag.svelte'
   import Icon from '../components/Icon.svelte'
   import { session } from '../lib/service.svelte.js'
-  import ServiceSettings from './ServiceSettings.svelte'
   import VersionsPanel from './VersionsPanel.svelte'
-  let settingsOpen = $state(false)
   let versionsOpen = $state(false)
   import { confirmDialog, promptDialog } from '../lib/dialogs.svelte.js'
   import logo from '../../../assets/brand/logo.svg'
@@ -158,10 +156,11 @@
     </a>
   {/if}
   {#if session.isService}
-    <button class="ghost account" onclick={() => (settingsOpen = true)} title="Application and account settings" aria-label="Settings">
+    <a class="icon" href="../history/" title="Send history" aria-label="Send history"><Icon name="history" size={17} /></a>
+    <a class="icon" href="../admin/" title="Admin: application, members, SMTP, API access" aria-label="Admin"><Icon name="settings" size={17} /></a>
+    <a class="account" href="../account/" title={`Account (${session.user?.email ?? ''})`} aria-label="Account">
       <span class="avatar" aria-hidden="true">{(session.user?.name || session.user?.email || '?').slice(0, 1).toUpperCase()}</span>
-    </button>
-    <ServiceSettings bind:open={settingsOpen} />
+    </a>
   {/if}
 </header>
 
@@ -188,11 +187,15 @@
   .spacer { flex: 1; }
   .app select { max-width: 160px; font-size: 12px; padding: 3px 6px; }
   .readonly { font-size: 12px; color: #52525b; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
-  .account { padding: 2px 8px; }
+  .account { display: inline-flex; align-items: center; padding: 2px 10px 2px 6px; border-radius: var(--radius); }
+  .account:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .avatar { display: inline-grid; place-content: center; width: 24px; height: 24px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #ec4899); color: #fff; font-size: 12px; font-weight: 600; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .seg button { font-size: 12px; padding: 3px 9px; }
   .icon { padding: 2px 7px; font-size: 15px; }
+  a.icon { display: inline-flex; align-items: center; height: 28px; border-radius: var(--radius); color: #3f3f46; }
+  a.icon:hover { background: #f4f4f5; }
+  a.icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .save { min-width: 84px; }
   .flags { display: flex; gap: 2px; margin-left: 6px; }
   .flag { display: inline-grid; place-content: center; border: 2px solid transparent; background: none; padding: 3px 4px; border-radius: 4px; opacity: .55; }

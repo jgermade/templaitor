@@ -155,7 +155,7 @@
         <li><a href="#keys">API keys</a></li>
         <li><a href="#clients">API clients</a></li>
         <li><a href="#oauth">Token endpoint (private_key_jwt)</a></li>
-        <li><a href="#log">Send log</a></li>
+        <li><a href="#log">Send history</a></li>
         <li><a href="#get-healthz">Health check</a></li>
       </ul>
     </nav>
@@ -584,7 +584,7 @@ HTTP/1.1 202 Accepted
 
       <h3 id="instance">Instance</h3>
       <p>The owner's settings of the whole templaitor. The instance view is
-        <code>{ owner: { id, email, name }, appCreation, apps: [{ id, slug, name, members, created_at }] }</code>.</p>
+        <code>{ owner: { id, email, name }, appCreation, signup, signupDefault, apps: [{ id, slug, name, members, created_at }] }</code>.</p>
       <section class="ep" id="get-instance" data-route="GET /instance">
         <h4><span class="m get">GET</span> <code>/instance</code> <span class="auth">owner</span></h4>
         <p>The instance view.</p>
@@ -592,8 +592,43 @@ HTTP/1.1 202 Accepted
 
       <section class="ep" id="patch-instance" data-route="PATCH /instance">
         <h4><span class="m patch">PATCH</span> <code>/instance</code> <span class="auth">owner</span></h4>
-        <p>Changes the settings: <code>{ appCreation }</code>: who creates applications, <code>owner</code> (default) or
-          <code>anyone</code> signed in (they become the admin of the applications they create, and may delete them).</p>
+        <p>Changes the settings: <code>{ appCreation, signup }</code>. <code>appCreation</code>: who creates applications,
+          <code>owner</code> (default) or <code>anyone</code> signed in (they become the admin of the applications they create,
+          and may delete them). <code>signup</code>: who signs in, <code>open</code> (any email) or <code>invite</code> (existing
+          users and invited emails); it overrides <code>signup</code> of the configuration (<code>signupDefault</code>).</p>
+      </section>
+
+      <section class="ep" id="get-instance-users" data-route="GET /instance/users">
+        <h4><span class="m get">GET</span> <code>/instance/users</code> <span class="auth">owner</span></h4>
+        <p>Every user: <code>[{ id, email, name, owner, apps, createdAt, lastLoginAt }]</code> (<code>apps</code>: how many
+          applications they are a member of).</p>
+      </section>
+
+      <section class="ep" id="delete-instance-users-uid" data-route="DELETE /instance/users/:uid">
+        <h4><span class="m delete">DELETE</span> <code>/instance/users/:uid</code> <span class="auth">owner</span></h4>
+        <p>Deletes a user with their memberships, sessions and passkeys (they are signed out). Not the owner
+          (<code>409</code>). They can sign in again later if sign-up is open or they are invited.</p>
+      </section>
+
+      <section class="ep" id="get-instance-smtp" data-route="GET /instance/smtp">
+        <h4><span class="m get">GET</span> <code>/instance/smtp</code> <span class="auth">owner</span></h4>
+        <p>The system SMTP (sign-in codes, invitations):
+          <code>{ fromConfig, host, port, security, user, from, hasPassword }</code>. <code>fromConfig</code>: it comes from
+          <code>templaitor.server.yml</code> or <code>TEMPLAITOR_SMTP_*</code>, and can only be changed there.</p>
+      </section>
+
+      <section class="ep" id="put-instance-smtp" data-route="PUT /instance/smtp">
+        <h4><span class="m put">PUT</span> <code>/instance/smtp</code> <span class="auth">owner</span></h4>
+        <p>Replaces the stored system SMTP: <code>{ host, port, security, user, password?, from }</code>
+          (<code>security</code>: <code>starttls</code> · <code>tls</code> · <code>none</code>; without <code>password</code>
+          the stored one is kept; stored encrypted). <code>409</code> when it comes from the configuration.</p>
+      </section>
+
+      <section class="ep" id="post-instance-smtp-test" data-route="POST /instance/smtp/test">
+        <h4><span class="m post">POST</span> <code>/instance/smtp/test</code> <span class="auth">owner</span></h4>
+        <p>Sends a test email through the system SMTP: <code>{ to? }</code> (default: the owner) →
+          <code>{ ok, to, via }</code> (<code>via</code>: the SMTP host, or <code>null</code> when there is none and the email
+          was printed in the server log). <code>502</code> when the SMTP server refuses it.</p>
       </section>
 
       <section class="ep" id="post-instance-owner" data-route="POST /instance/owner">
@@ -785,16 +820,39 @@ const { access_token } = await res.json() // → Authorization: Bearer tplat_…
           signing algorithms and scopes.</p>
       </section>
 
-      <h3 id="log">Send log</h3>
+      <h3 id="log">Send history</h3>
+      <p>Members read the history; admins retry. The console shows it at <code>/history/</code>.</p>
       <section class="ep" id="get-apps-id-messages" data-route="GET /apps/:id/messages">
-        <h4><span class="m get">GET</span> <code>/apps/:id/messages?limit=&amp;before=&amp;status=</code></h4>
-        <p>Messages sent by the application, newest first (<code>before</code>: a <code>createdAt</code> for paging;
-          <code>status</code>: <code>queued</code> · <code>sending</code> · <code>sent</code> · <code>failed</code>).</p>
+        <h4><span class="m get">GET</span> <code>/apps/:id/messages?limit=&amp;before=&amp;status=&amp;template=&amp;q=&amp;since=&amp;until=</code></h4>
+        <p>Messages sent by the application, newest first, at most <code>limit</code> (50 by default, 200 at most).
+          Filters: <code>status</code> (<code>queued</code> · <code>sending</code> · <code>sent</code> · <code>failed</code>),
+          <code>template</code> (its id), <code>q</code> (part of a recipient's address in to, cc or bcc, case-insensitive),
+          <code>since</code> and <code>until</code> (creation time in ms: from, inclusive, to, exclusive). Paging:
+          <code>before</code>, the <code>createdAt</code> of the last message already shown.</p>
+      </section>
+
+      <section class="ep" id="get-apps-id-messages-templates" data-route="GET /apps/:id/messages/templates">
+        <h4><span class="m get">GET</span> <code>/apps/:id/messages/templates</code></h4>
+        <p>The ids of the templates that appear in the history (for the template filter).</p>
       </section>
 
       <section class="ep" id="get-apps-id-messages-mid" data-route="GET /apps/:id/messages/:mid">
         <h4><span class="m get">GET</span> <code>/apps/:id/messages/:mid</code></h4>
         <p>One message with its <code>html</code> and <code>text</code> (until the retention period purges them).</p>
+      </section>
+
+      <section class="ep" id="post-apps-id-messages-mid-retry" data-route="POST /apps/:id/messages/:mid/retry">
+        <h4><span class="m post">POST</span> <code>/apps/:id/messages/:mid/retry</code> <span class="auth">admin</span></h4>
+        <p>Queues a failed message again, with a fresh count of attempts, and returns it. <code>409</code> when it has not
+          failed, when its content was purged by the retention, or when the application has no SMTP.</p>
+      </section>
+
+      <section class="ep" id="get-apps-id-stats" data-route="GET /apps/:id/stats">
+        <h4><span class="m get">GET</span> <code>/apps/:id/stats?days=&amp;since=</code></h4>
+        <p>Sends of the last <code>days</code> (7 by default, 90 at most) from <code>since</code> (ms; default:
+          <code>days</code> × 24 h ago; the console sends its local midnight):
+          <code>{ since, days, totals: { queued, sending, sent, failed }, perDay: [{ day, queued, sending, sent, failed }], failures }</code>
+          (<code>failures</code>: the five latest failed messages).</p>
       </section>
 
       <h3 id="health">Health check</h3>

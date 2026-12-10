@@ -7,11 +7,21 @@ Open it locally:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "templaitor.fullname" . }} 3000:{{ .Values.service.port }}
   → http://localhost:3000 (passkeys need HTTPS on a real domain: enable the ingress with TLS)
 {{- end }}
-{{- if not .Values.config.smtp.host }}
+{{- if not .Values.config.owner }}
+
+Setup: the instance has no owner yet (config.owner is empty), so it starts in setup mode. Its setup token is
+printed in the pod log (valid for 1 hour; every restart prints a new one):
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "templaitor.fullname" . }} | grep -A4 'has no owner'
+Open {{ include "templaitor.baseUrl" . }}/setup/ and enter the token
+{{- if .Values.config.smtp.host }} and the owner's email (the system SMTP of the values sends them a code).{{ else }}, the owner's email and the system SMTP (a code is sent through it).{{ end }}
+Anyone who can read the pod log can claim the instance: claim it right after installing, or set config.owner.
+{{- else if not .Values.config.smtp.host }}
 
 No system SMTP: sign-in codes are printed in the logs:
   kubectl -n {{ .Release.Namespace }} logs -f deploy/{{ include "templaitor.fullname" . }}
 {{- end }}
+
+Console: {{ include "templaitor.baseUrl" . }}/ (dashboard) · /editor/ · /history/ (send history) · /admin/
 {{- if .Values.persistence.keep }}
 
 The data PVC and the Secret are kept on `helm uninstall`; delete them to start from scratch:

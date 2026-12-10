@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openDatabase } from './db/index.js'
 import { createRepo, ROLES, roleAtLeast, normEmail } from './repo.js'
-import { createAuth } from './auth.js'
+import { createAuth, signupPolicy } from './auth.js'
 import { createMailer } from './mailer.js'
 import { createStorage } from './storage.js'
 import { createWorkspaces } from './workspaces.js'
@@ -15,7 +15,7 @@ import { listTemplates } from '../engine/project.js'
 import { listVersions } from '../engine/versions.js'
 import { templateSchema } from '../engine/message.js'
 import { setPdfSandbox } from '../engine/pdf.js'
-import { createSetup, storedSmtp } from './setup.js'
+import { createSetup, storedSmtp, parseSmtpForm, SECURITY } from './setup.js'
 import { createOAuth, parseScopes, parsePublicKey, checkJwksUri } from './oauth.js'
 
 const EDITOR_DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist/editor')
@@ -27,6 +27,10 @@ const MIME = {
 const READ_POSTS = new Set(['/api/preview', '/api/pdf', '/api/pdf/validate', '/api/attachment'])
 /** Who may create applications (instance setting `appCreation`) */
 const APP_CREATION = ['owner', 'anyone']
+/** Who may sign in (instance setting `signup`, default from the configuration) */
+const SIGNUP = ['open', 'invite']
+const MESSAGE_STATUSES = ['queued', 'sending', 'sent', 'failed']
+const DAY = 86400e3
 
 export async function createService(config, { transportFactory, mailTransportFactory, jwksFetch, jwksRefreshMs, log = console.log, editorDist = EDITOR_DIST } = {}) {
   setPdfSandbox(true, { fontHosts: config.pdf?.fontHosts })
@@ -93,6 +97,8 @@ export async function createService(config, { transportFactory, mailTransportFac
     return {
       owner: owner ? { id: owner.id, email: owner.email, name: owner.name } : null,
       appCreation: await appCreation(),
+      signup: await signupPolicy(config, repo),
+      signupDefault: config.signup,
       apps: (await repo.allApps()).map(a => ({ id: a.id, slug: a.slug, name: a.name, members: a.members, created_at: a.created_at })),
     }
   }
@@ -107,6 +113,23 @@ export async function createService(config, { transportFactory, mailTransportFac
     const s = app.smtp || {}
     return { host: s.host || '', port: s.port || 587, secure: !!s.secure, user: s.user || '', from: s.from || '', hasPassword: !!s.passEnc }
   }
+  /** The system SMTP (sign-in codes, invitations): from the configuration (read-only here) or stored at setup */
+  const systemSmtpView = async () => {
+    if (config.smtp) {
+      const c = config.smtp
+      return { fromConfig: true, host: c.host || '', port: c.port, security: c.secure ? 'tls' : 'starttls', user: c.user || '', from: c.from || '', hasPassword: !!c.pass }
+    }
+    const s = await repo.setting('smtp')
+    return { fromConfig: false, host: s?.host || '', port: s?.port || 587, security: s?.security || 'starttls', user: s?.user || '', from: s?.from || '', hasPassword: !!s?.passEnc }
+  }
+  const messageOf = async (ctx, minRole = 'member') => {
+    const { app, user } = await appFor(ctx, ctx.params.id, minRole)
+    const m = await repo.message(app.id, ctx.params.mid)
+    if (!m) throw httpError(404, 'Message not found')
+    return { app, user, message: m }
+  }
+  /** A query parameter as a number of milliseconds (timestamps), or null */
+  const msParam = (v) => (v == null || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null)
 
   /**
    * Caller of the send API: an API key (full access) or an access token of an API client (its scopes) →
@@ -162,7 +185,7 @@ export async function createService(config, { transportFactory, mailTransportFac
 
     // session and account
     ['GET', '/auth/session', async (ctx) => {
-      if (!ctx.auth) return { mode: 'service', user: null, signup: config.signup, appName: config.appName }
+      if (!ctx.auth) return { mode: 'service', user: null, signup: await signupPolicy(config, repo), appName: config.appName }
       const { user, session } = ctx.auth
       const apps = await repo.appsOfUser(user.id)
       const active = apps.find(o => o.id === session.active_app_id) ?? apps[0] ?? null
@@ -195,7 +218,51 @@ export async function createService(config, { transportFactory, mailTransportFac
         if (!APP_CREATION.includes(ctx.body.appCreation)) throw httpError(400, `appCreation is one of ${APP_CREATION.join(', ')}`)
         await repo.setSetting('appCreation', ctx.body.appCreation)
       }
+      if (ctx.body.signup !== undefined) {
+        if (!SIGNUP.includes(ctx.body.signup)) throw httpError(400, `signup is one of ${SIGNUP.join(', ')}`)
+        await repo.setSetting('signup', ctx.body.signup)
+      }
       return instanceView()
+    }],
+    ['GET', '/instance/users', async (ctx) => {
+      requireOwner(ctx)
+      return (await repo.allUsers()).map(u => ({ id: u.id, email: u.email, name: u.name, owner: u.is_owner === 1, apps: u.apps, createdAt: u.created_at, lastLoginAt: u.last_login_at ?? null }))
+    }],
+    ['DELETE', '/instance/users/:uid', async (ctx) => {
+      const owner = requireOwner(ctx)
+      const target = await repo.userById(ctx.params.uid)
+      if (!target) throw httpError(404, 'User not found')
+      if (target.id === owner.id) throw httpError(409, 'The owner cannot be deleted: transfer the ownership first')
+      await repo.deleteUser(target.id)
+      log?.(`templaitor: user ${target.email} deleted by the owner (${owner.email})`)
+      return { ok: true }
+    }],
+    ['GET', '/instance/smtp', async (ctx) => { requireOwner(ctx); return systemSmtpView() }],
+    ['PUT', '/instance/smtp', async (ctx) => {
+      requireOwner(ctx)
+      if (config.smtp) throw httpError(409, 'The system SMTP comes from the configuration (templaitor.server.yml or TEMPLAITOR_SMTP_*): change it there')
+      const prev = await repo.setting('smtp')
+      const keep = ctx.body.password === undefined || ctx.body.password === null
+      const next = parseSmtpForm(config.secret, { ...ctx.body, security: SECURITY.includes(ctx.body.security) ? ctx.body.security : undefined })
+      await repo.setSetting('smtp', keep && prev?.passEnc ? { ...next, passEnc: prev.passEnc } : next)
+      return systemSmtpView()
+    }],
+    ['POST', '/instance/smtp/test', async (ctx) => {
+      const owner = requireOwner(ctx)
+      const to = normEmail(ctx.body.to || owner.email)
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw httpError(400, 'Enter a valid email address')
+      try {
+        await mailer.send({
+          to,
+          subject: `System SMTP test · ${config.appName}`,
+          text: `The system SMTP of ${config.baseUrl} works: sign-in codes and invitations go out through it.`,
+          html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>System SMTP test</title></head><body><p>The system SMTP of <b>${escapeHtml(config.baseUrl)}</b> works: sign-in codes and invitations go out through it.</p></body></html>`,
+        })
+      } catch (e) {
+        throw httpError(502, `The SMTP server refused the test: ${e.message}`)
+      }
+      const smtp = await systemSmtp()
+      return { ok: true, to, via: smtp?.host ?? null }
     }],
     ['POST', '/instance/owner', async (ctx) => {
       const owner = requireOwner(ctx)
@@ -398,16 +465,40 @@ export async function createService(config, { transportFactory, mailTransportFac
       sendJson(ctx.res, body, status, { Pragma: 'no-cache', ...headers })
     }],
 
-    // send log
+    // send history
     ['GET', '/apps/:id/messages', async (ctx) => {
       const { app } = await appFor(ctx, ctx.params.id)
-      return (await repo.messages(app.id, { limit: ctx.query.get('limit'), before: Number(ctx.query.get('before')) || null, status: ctx.query.get('status') || null })).map(messageView)
+      const q = ctx.query
+      const status = q.get('status') || null
+      if (status && !MESSAGE_STATUSES.includes(status)) throw httpError(400, `status is one of ${MESSAGE_STATUSES.join(', ')}`)
+      return (await repo.messages(app.id, {
+        limit: q.get('limit'), before: msParam(q.get('before')), status, template: q.get('template') || null,
+        q: String(q.get('q') || '').trim().slice(0, 200) || null, since: msParam(q.get('since')), until: msParam(q.get('until')),
+      })).map(messageView)
     }],
+    ['GET', '/apps/:id/messages/templates', async (ctx) => repo.messageTemplates((await appFor(ctx, ctx.params.id)).app.id)],
     ['GET', '/apps/:id/messages/:mid', async (ctx) => {
-      const { app } = await appFor(ctx, ctx.params.id)
-      const m = await repo.message(app.id, ctx.params.mid)
-      if (!m) throw httpError(404, 'Message not found')
+      const { message: m } = await messageOf(ctx)
       return { ...messageView(m), html: m.payload.html, text: m.payload.text }
+    }],
+    ['POST', '/apps/:id/messages/:mid/retry', async (ctx) => {
+      const { app, user, message: m } = await messageOf(ctx, 'admin')
+      if (m.status !== 'failed') throw httpError(409, `Only failed messages are retried (this one is ${m.status})`)
+      if (m.payload?.purged) throw httpError(409, 'The content of this message was purged (retention): it cannot be sent again')
+      if (!workspaces.smtpOf(app)) throw httpError(409, 'The application has no SMTP configured')
+      if (!await repo.retryMessage(app.id, m.id)) throw httpError(409, 'The message changed meanwhile: reload it')
+      log?.(`✉ ${m.id} retried by ${user.email}`)
+      setImmediate(() => sender.tick().catch(e => log?.(e)))
+      return messageView(await repo.message(app.id, m.id))
+    }],
+    // sends per status and per day (dashboard)
+    ['GET', '/apps/:id/stats', async (ctx) => {
+      const { app } = await appFor(ctx, ctx.params.id)
+      const days = Math.min(Math.max(Math.trunc(Number(ctx.query.get('days')) || 7), 1), 90)
+      // `since`: where the first day starts (the console sends its local midnight); else `days` × 24 h ago
+      const since = msParam(ctx.query.get('since')) ?? Date.now() - days * DAY
+      const s = await repo.messageStats(app.id, { since, days })
+      return { since, days, totals: s.totals, perDay: s.perDay, failures: s.failures.map(messageView) }
     }],
 
     // send API (API keys)
@@ -521,7 +612,8 @@ export async function createService(config, { transportFactory, mailTransportFac
 
   // ── pages: the editor at /editor/, the console everywhere else ──
   /** Console pages → whether they need a session (the console shows its own "not found" for other paths) */
-  const CONSOLE_PAGES = { '/': true, '/account/': true, '/login/': false }
+  const CONSOLE_PAGES = { '/': true, '/history/': true, '/admin/': true, '/account/': true, '/login/': false }
+  const CONSOLE_TITLES = { '/': 'Dashboard', '/history/': 'Send history', '/admin/': 'Admin', '/account/': 'Account', '/login/': 'Sign in' }
   function servePage(ctx, url) {
     const { res } = ctx
     const p = url.pathname
@@ -545,7 +637,7 @@ export async function createService(config, { transportFactory, mailTransportFac
       if (!ctx.auth) return signIn(p)
       return serveConsole(res, `Page not found · ${config.appName}`, 404)
     }
-    return serveConsole(res, `${p === '/login/' ? 'Sign in' : p === '/account/' ? 'Account' : 'Dashboard'} · ${config.appName}`)
+    return serveConsole(res, `${CONSOLE_TITLES[p]} · ${config.appName}`)
   }
 
   /** The console's page (built with the editor): `<base href="/">` makes its relative assets work on every path */

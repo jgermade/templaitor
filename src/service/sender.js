@@ -145,7 +145,7 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
         const prev = await repo.messageByIdempotencyKey(app.id, String(idempotencyKey).slice(0, 200))
         if (prev) return { message: prev, replayed: true }
       }
-      if (!workspaces.smtpOf(app)) throw httpError(409, 'The application has no SMTP configured (Settings → SMTP)')
+      if (!workspaces.smtpOf(app)) throw httpError(409, 'The application has no SMTP configured (Admin → SMTP)')
       if (await repo.countRecentSends(app.id, Date.now() - 60e3) >= config.send.rateLimitPerMinute) {
         throw httpError(429, `Rate limit: ${config.send.rateLimitPerMinute} messages per minute`)
       }

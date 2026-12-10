@@ -2,7 +2,9 @@
   // Dashboard: the user's applications (open one in the editor) and, when allowed, a new one.
   import Icon from '../../components/Icon.svelte'
   import Choice from '../../components/Choice.svelte'
+  import { onMount } from 'svelte'
   import { session, svc } from '../../lib/service.svelte.js'
+  import { STATUS, when, recipients } from '../messages.js'
 
   const STARTERS = [
     { value: 'blank', label: 'Blank project', icon: 'document', title: 'One layout and one template' },
@@ -31,10 +33,68 @@
       location.href = '/editor/'
     })
   }
+  // sends of the active application in the last 7 days (today included, local days)
+  const DAYS = 7
+  let stats = $state(null)
+  onMount(async () => {
+    const app = session.activeApp
+    if (!app) return
+    const start = new Date()
+    start.setHours(0, 0, 0, 0)
+    start.setDate(start.getDate() - (DAYS - 1))
+    try { stats = await svc.get(`/apps/${app.id}/stats?days=${DAYS}&since=${start.getTime()}`) } catch {}
+  })
+  const day = (t) => new Date(t).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
   const storageLabel = (a) => a.storage === 'db' ? 'database' : a.mapped ? 'mapped folder' : 'folder'
 </script>
 
 <h1>Hello{session.user.name ? `, ${session.user.name}` : ''}</h1>
+
+{#if session.activeApp}
+  <section aria-labelledby="sends-title" class="sends">
+    <div class="head">
+      <h2 id="sends-title">{session.activeApp.name}: sends in the last {DAYS} days</h2>
+      <div class="links">
+        <a href="/editor/"><Icon name="pencil" size={13} /> Editor</a>
+        <a href="/history/"><Icon name="history" size={13} /> Send history</a>
+        <a href="/admin/"><Icon name="settings" size={13} /> Admin</a>
+      </div>
+    </div>
+    {#if stats}
+      <ul class="tiles">
+        {#each [['sent', stats.totals.sent], ['queued', stats.totals.queued + stats.totals.sending], ['failed', stats.totals.failed]] as [st, n]}
+          <li class="tile {st}">
+            <a href={`/history/?status=${st}`}>
+              <span class="label"><Icon name={STATUS[st].icon} size={14} /> {STATUS[st].label}</span>
+              <span class="n">{n}</span>
+            </a>
+          </li>
+        {/each}
+      </ul>
+      <details>
+        <summary>Per day</summary>
+        <div class="scroll"><table class="data">
+          <thead><tr><th scope="col">Day</th><th scope="col">Sent</th><th scope="col">Queued</th><th scope="col">Failed</th></tr></thead>
+          <tbody>
+            {#each [...stats.perDay].reverse() as d (d.day)}
+              <tr><th scope="row">{day(d.day)}</th><td>{d.sent}</td><td>{d.queued + d.sending}</td><td>{d.failed}</td></tr>
+            {/each}
+          </tbody>
+        </table></div>
+      </details>
+      {#if stats.failures.length}
+        <h3>Recent failures</h3>
+        <ul class="list">
+          {#each stats.failures as m (m.id)}
+            <li><a href={`/history/#${m.id}`}>{m.subject || '(no subject)'}</a> <span class="muted small">{recipients(m)} · {when(m.createdAt)}</span></li>
+          {/each}
+        </ul>
+      {/if}
+    {:else}
+      <p class="muted">Loading…</p>
+    {/if}
+  </section>
+{/if}
 
 <section aria-labelledby="apps-title">
   <div class="head">
@@ -76,6 +136,21 @@
 </section>
 
 <style>
+  .sends { margin-bottom: 8px; }
+  .links { display: flex; gap: 14px; flex-wrap: wrap; }
+  .links a { display: inline-flex; align-items: center; gap: 5px; }
+  .tiles { list-style: none; padding: 0; margin: 0 0 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .tile a { display: grid; gap: 2px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--border); border-left-width: 4px; border-radius: 8px; color: inherit; text-decoration: none; }
+  .tile a:hover { background: var(--panel-2); }
+  .tile a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tile.sent a { border-left-color: var(--ok); }
+  .tile.queued a { border-left-color: var(--warn); }
+  .tile.failed a { border-left-color: var(--danger); }
+  .tile .label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #52525b; }
+  .tile .n { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  details { margin: 0 0 8px; }
+  summary { cursor: pointer; font-size: 13px; color: #3f3f46; margin-bottom: 6px; }
+  .list li { justify-content: flex-start; flex-wrap: wrap; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .apps { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
   .app { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }

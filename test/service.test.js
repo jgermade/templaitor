@@ -266,6 +266,8 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     // signed out: every page sends to the sign-in page, which comes back afterwards
     assert.equal((await c.page('/')).location, '/login/?next=%2F')
     assert.equal((await c.page('/account/')).location, '/login/?next=%2Faccount%2F')
+    assert.equal((await c.page('/history/')).location, '/login/?next=%2Fhistory%2F')
+    assert.equal((await c.page('/admin/')).location, '/login/?next=%2Fadmin%2F')
     assert.equal((await c.page('/editor/')).location, '/login/?next=%2Feditor%2F')
     assert.equal((await c.page('/login')).location, '/login/')
     assert.equal((await c.page('/editor')).location, '/editor/')
@@ -283,6 +285,9 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal((await c.page('/login/?next=/\\evil.example/')).location, '/', 'no open redirect')
     assert.match((await c.page('/')).text, /<title>Dashboard · templaitor<\/title>/)
     assert.match((await c.page('/account/')).text, /<title>Account · templaitor<\/title>/)
+    assert.match((await c.page('/history/')).text, /<title>Send history · templaitor<\/title>/)
+    assert.match((await c.page('/admin/')).text, /<title>Admin · templaitor<\/title>/)
+    assert.equal((await c.page('/history')).location, '/history/')
     const missing = await c.page('/nothing-here/')
     assert.equal(missing.status, 404)
     assert.match(missing.text, /Page not found/)
@@ -518,6 +523,124 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     const keys = (await ada.get(`/apps/${app.id}/keys`)).data
     await ada.del(`/apps/${app.id}/keys/${keys[0].id}`)
     assert.equal((await api('/v1/render', raw)).status, 401)
+  })
+
+  test(`service (${driver}): send history — filters, detail, retry of a failed message and stats`, async () => {
+    const ada = client(svc)
+    await ada.login('hist@example.com')
+    const app = (await ada.post('/apps', { name: 'History' })).data
+    await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.history.test', from: 'History <no-reply@history.test>' })
+    const { key } = (await ada.post(`/apps/${app.id}/keys`, { name: 'k' })).data
+    const send = (body) => fetch(`${svc.baseUrl}/v1/send`, { method: 'POST', body: JSON.stringify(body), headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' } }).then(r => r.json())
+    const a = await send({ to: 'Alice@Example.com', subject: 'One', html: '<p>1</p>' })
+    await svc.service.sender.tick()
+    // a permanent SMTP error: the message fails at once
+    svc.failWith(Object.assign(new Error('550 mailbox unavailable'), { responseCode: 550 }))
+    const b = await send({ to: 'bob@example.com', cc: 'carol_x@example.com', subject: 'Two', html: '<p>2</p>' })
+    await svc.service.sender.tick()
+    const c = await send({ template: 'general/welcome', lang: 'en', to: 'dan@example.com', data: {} })
+    await svc.service.sender.tick()
+    const base = `/apps/${app.id}/messages`
+    const ids = async (qs = '') => (await ada.get(`${base}${qs}`)).data.map(m => m.id)
+
+    assert.deepEqual(await ids(), [c.id, b.id, a.id])
+    assert.deepEqual(await ids('?status=failed'), [b.id])
+    assert.deepEqual(await ids('?status=sent'), [c.id, a.id])
+    assert.equal((await ada.get(`${base}?status=lost`)).status, 400)
+    assert.deepEqual(await ids('?template=general/welcome'), [c.id])
+    assert.deepEqual(await ids('?q=ALICE'), [a.id], 'recipient, case-insensitive')
+    assert.deepEqual(await ids('?q=carol_'), [b.id], 'cc too; _ is not a wildcard')
+    assert.deepEqual(await ids('?q=%25'), [], '% is not a wildcard')
+    assert.deepEqual(await ids(`?since=${Date.now() + 1000}`), [])
+    assert.deepEqual(await ids(`?until=${Date.now() + 1000}&limit=1`), [c.id])
+    const page1 = (await ada.get(`${base}?limit=1`)).data
+    assert.deepEqual(await ids(`?before=${page1[0].createdAt}`), [b.id, a.id], 'the next page')
+    assert.deepEqual((await ada.get(`${base}/templates`)).data, ['general/welcome'])
+
+    // detail: content, attempts and error
+    const failed = (await ada.get(`${base}/${b.id}`)).data
+    assert.equal(failed.status, 'failed')
+    assert.equal(failed.attempts, 1)
+    assert.match(failed.lastError, /550/)
+    assert.match(failed.html, /<p>2<\/p>/)
+
+    // retry: admins only, failed messages only
+    const mem = client(svc)
+    await ada.post(`/apps/${app.id}/invitations`, { email: 'hist-member@example.com', role: 'member' })
+    await mem.login('hist-member@example.com')
+    assert.equal((await mem.get(`${base}/${b.id}`)).status, 200, 'members read the history')
+    assert.equal((await mem.post(`${base}/${b.id}/retry`)).status, 403)
+    assert.equal((await ada.post(`${base}/${a.id}/retry`)).status, 409, 'not failed')
+    assert.equal((await ada.post(`${base}/nope/retry`)).status, 404)
+    const retried = (await ada.post(`${base}/${b.id}/retry`)).data
+    assert.equal(retried.status, 'queued')
+    assert.equal(retried.attempts, 0)
+    await svc.service.sender.tick()
+    const resent = (await ada.get(`${base}/${b.id}`)).data
+    assert.equal(resent.status, 'sent')
+    assert.equal(resent.lastError, null)
+    assert.equal(svc.sent.at(-1).subject, 'Two')
+    // a purged message cannot be sent again
+    await svc.service.repo.db.run(`UPDATE messages SET status = 'failed', payload = '{"purged":true}' WHERE id = ?`, a.id)
+    assert.match((await ada.post(`${base}/${a.id}/retry`)).data.error, /purged/)
+
+    // stats: per status, per day, latest failures
+    const since = Date.now() - 2 * 86400e3 - 60e3 // (the console sends the local midnight two days ago)
+    const st = (await ada.get(`/apps/${app.id}/stats?days=3&since=${since}`)).data
+    assert.equal(st.days, 3)
+    assert.equal(st.perDay.length, 3)
+    assert.deepEqual({ sent: st.totals.sent, failed: st.totals.failed }, { sent: 2, failed: 1 })
+    assert.equal(st.perDay[2].sent, 2, 'today is the last day')
+    assert.equal(st.perDay[0].sent + st.perDay[1].sent, 0)
+    assert.deepEqual(st.failures.map(m => m.id), [a.id])
+    assert.equal((await mem.get(`/apps/${app.id}/stats`)).data.days, 7, 'members see the stats; 7 days by default')
+    assert.equal((await client(svc).get(`/apps/${app.id}/stats`)).status, 401)
+  })
+
+  test(`service (${driver}): instance admin — users, system SMTP and the sign-up policy`, async () => {
+    const own = client(svc)
+    await own.login('owner@example.com')
+    const eve = client(svc)
+    await eve.login('eve@example.com')
+
+    // users
+    assert.equal((await eve.get('/instance/users')).status, 403)
+    const users = (await own.get('/instance/users')).data
+    const owner = users.find(u => u.email === 'owner@example.com')
+    const evu = users.find(u => u.email === 'eve@example.com')
+    assert.equal(owner.owner, true)
+    assert.equal(evu.owner, false)
+    assert.ok(evu.lastLoginAt > 0)
+    assert.equal((await own.del(`/instance/users/${owner.id}`)).status, 409, 'not the owner')
+    assert.equal((await eve.del(`/instance/users/${evu.id}`)).status, 403)
+    assert.equal((await own.del(`/instance/users/${evu.id}`)).status, 200)
+    assert.equal((await own.del(`/instance/users/${evu.id}`)).status, 404)
+    assert.equal((await eve.get('/auth/session')).data.user, null, 'their sessions are gone')
+
+    // system SMTP: stored (none in the configuration), password kept when not sent again
+    assert.equal((await eve.get('/instance/smtp')).status, 401)
+    assert.equal((await own.get('/instance/smtp')).data.fromConfig, false)
+    assert.equal((await own.put('/instance/smtp', { host: 'bad host' })).status, 400)
+    let smtp = (await own.put('/instance/smtp', { host: 'smtp.system.test', port: 465, user: 'sys', password: 'pw', from: 'templaitor <no-reply@system.test>' })).data
+    assert.deepEqual(smtp, { fromConfig: false, host: 'smtp.system.test', port: 465, security: 'tls', user: 'sys', from: 'templaitor <no-reply@system.test>', hasPassword: true })
+    smtp = (await own.put('/instance/smtp', { ...smtp, port: 587, security: 'starttls' })).data
+    assert.equal(smtp.hasPassword, true)
+    assert.equal((await svc.service.systemSmtp()).pass, 'pw')
+    const t = (await own.post('/instance/smtp/test', { to: 'ops@example.com' })).data
+    assert.deepEqual(t, { ok: true, to: 'ops@example.com', via: 'smtp.system.test' })
+    assert.equal(svc.mails.at(-1).smtp.host, 'smtp.system.test')
+    assert.equal(svc.mails.at(-1).to, 'ops@example.com')
+    await svc.service.repo.deleteSetting('smtp') // (the other tests read sign-in codes from the outbox)
+
+    // sign-up policy: invite only → strangers get no code; back to open
+    assert.equal((await own.get('/instance')).data.signup, 'open')
+    assert.equal((await own.patch('/instance', { signup: 'closed' })).status, 400)
+    assert.equal((await own.patch('/instance', { signup: 'invite' })).data.signup, 'invite')
+    assert.equal((await client(svc).get('/auth/session')).data.signup, 'invite')
+    const before = svc.service.mailer.outbox.length
+    assert.equal((await client(svc).post('/auth/code', { email: 'stranger@example.com' }, { 'X-Forwarded-For': '10.9.9.9' })).status, 200)
+    assert.equal(svc.service.mailer.outbox.length, before, 'no code for an uninvited email')
+    await own.patch('/instance', { signup: 'open' })
   })
 
   test(`service (${driver}): two instances share the queue without double sends; retention purges old content`, { timeout: 60000 }, async () => {

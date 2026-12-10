@@ -24,7 +24,7 @@ fullnameOverride: ""
 project:
   enabled: true
   dir: /app
-  admins: []                   # emails that own the project (send log, SMTP, more API keys)
+  admins: []                   # emails that administer the project (send history, SMTP, more API access)
   apiKeys: []                  # API keys for /v1/* (≥ 24 characters each; stored in the Secret)
 
 config:

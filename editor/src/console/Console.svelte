@@ -4,23 +4,35 @@
   import { onMount } from 'svelte'
   import Icon from '../components/Icon.svelte'
   import DialogHost from '../components/DialogHost.svelte'
+  import Toast from '../components/Toast.svelte'
   import { session } from '../lib/service.svelte.js'
+  import { toasts } from '../lib/notify.svelte.js'
   import logo from '../../../assets/brand/logo.svg'
   import Login from './pages/Login.svelte'
   import Setup from './pages/Setup.svelte'
   import Dashboard from './pages/Dashboard.svelte'
   import Account from './pages/Account.svelte'
+  import History from './pages/History.svelte'
+  import Admin from './pages/Admin.svelte'
   import NotFound from './pages/NotFound.svelte'
 
   const PAGES = {
     '/': { component: Dashboard, title: 'Dashboard', nav: true },
+    '/history/': { component: History, title: 'Send history', nav: true, app: true },
+    '/admin/': { component: Admin, title: 'Admin', nav: true },
     '/account/': { component: Account, title: 'Account', nav: true },
     '/login/': { component: Login, title: 'Sign in', bare: true },
     '/setup/': { component: Setup, title: 'Set up', bare: true, noSession: true },
   }
   const path = location.pathname.endsWith('/') ? location.pathname : `${location.pathname}/`
   const page = PAGES[path] ?? { component: NotFound, title: 'Page not found', nav: true }
-  const NAV = [['/', 'Dashboard', 'layout'], ['/editor/', 'Editor', 'pencil'], ['/account/', 'Account', 'key']]
+  const NAV = [['/', 'Dashboard', 'layout'], ['/editor/', 'Editor', 'pencil'], ['/history/', 'History', 'history'], ['/admin/', 'Admin', 'settings'], ['/account/', 'Account', 'key']]
+
+  /** Makes another application the active one (the editor, the history and the admin pages follow it) */
+  async function switchApp(e) {
+    const id = e.currentTarget.value
+    if (id && id !== session.activeApp?.id) await session.switchApp(id)
+  }
 
   let ready = $state(!!page.noSession)
   onMount(async () => {
@@ -50,16 +62,24 @@
         <a {href} aria-current={href === path ? 'page' : undefined}><Icon name={icon} size={14} /> {label}</a>
       {/each}
     </nav>
+    {#if session.apps.length > 1}
+      <label class="switch"><span class="muted">Application</span>
+        <select value={session.activeApp?.id} onchange={switchApp}>
+          {#each session.apps as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
+        </select>
+      </label>
+    {/if}
     {#if session.user}
       <span class="who muted">{session.user.email}{session.isOwner ? ' · owner' : ''}</span>
       <button class="ghost" onclick={() => session.logout()}>Sign out</button>
     {/if}
   </header>
-  <main class="page" id="main">
+  <main class="page console" id="main">
     {#if ready}<page.component />{/if}
   </main>
 {/if}
 <DialogHost />
+<Toast toast={toasts.current} />
 
 <style>
   .bare { min-height: 100%; display: grid; place-items: center; padding: 24px 16px; }
@@ -74,7 +94,9 @@
   nav a[aria-current="page"] { background: var(--accent-soft); color: #3730a3; }
   nav a:focus-visible, .brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .who { font-size: 12px; }
-  .page { max-width: 960px; margin: 0 auto; padding: 24px 20px 48px; }
+  .switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+  .switch select { padding: 4px 6px; max-width: 200px; }
+  .page { max-width: 1080px; margin: 0 auto; padding: 24px 20px 48px; }
   .page :global(h1) { font-size: 20px; margin: 0 0 16px; }
   .page :global(h2) { font-size: 15px; margin: 24px 0 10px; }
 </style>
