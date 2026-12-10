@@ -30,12 +30,18 @@ Or non-interactive: `curl -fsSL https://jgermade.github.io/templaitor/setup.sh |
 |---|---|---|
 | `binary` (default) | Self-contained bundle with its own Node.js (Linux/macOS, x64/arm64) in `<prefix>/lib/templaitor`, linked as `<prefix>/bin/templaitor` (`/usr/local` as root, `~/.local` otherwise) | `sh -s -- install` |
 | `docker` | The hosted service (`templaitor serve`) as the `templaitor` container, data in the `templaitor-data` volume, config in `~/.config/templaitor/docker.env` (secret generated) | `sh -s -- install --method docker --port 3000` |
-| `helm` | The hosted service on Kubernetes, chart `oci://ghcr.io/jgermade/charts/templaitor` | `sh -s -- install --method helm --namespace templaitor --values my-values.yml` |
+| `helm` | The hosted service on Kubernetes, chart `oci://ghcr.io/jgermade/charts/templaitor`; asks for the public domain and sets up the base URL and an ingress with TLS for it | `sh -s -- install --method helm --domain templaitor.example.com --cluster-issuer letsencrypt` |
 
 Actions: `install` (does nothing if it is already installed) · `update` (only when there is a newer
 release) · `reinstall` · `uninstall` (keeps data; `--purge` deletes the Docker volume / the Helm PVC and
 Secret) · `status`. Options: `--version 0.2.0` (default: latest), `--prefix`, `--port`, `--namespace`,
 `--values`, `-y` (no confirmations). Downloads are verified against the published SHA-256.
+
+With Helm, `install` and `update` ask for the public domain (`--domain`; on `update` an empty answer keeps
+the current one): it becomes `config.baseUrl` (`https://<domain>`) and an ingress for it with TLS from the
+secret `templaitor-tls`, issued by cert-manager when `--cluster-issuer` names a ClusterIssuer (otherwise
+create the secret yourself). `--ingress-class` picks the ingress class (default: the cluster's). Without a
+domain the service is reachable only inside the cluster; a `--values` file replaces the question.
 
 Without the script:
 
