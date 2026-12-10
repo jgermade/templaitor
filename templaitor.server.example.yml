@@ -1,26 +1,58 @@
-# templaitor hosted service — copy to templaitor.server.yml (or use environment variables, see deploy/.env.example)
-baseUrl: https://templaitor.example.com
+# templaitor hosted service: copy this file to templaitor.server.yml, or use environment variables
+# (TEMPLAITOR_*, see deploy/.env.example). Environment variables win over this file.
+#
+# Pages: / (dashboard) · /editor/ · /history/ (send history) · /admin/ (the application and, for the owner,
+# the instance) · /account/ · /login/ · /setup/ (only while the instance has no owner).
+
+baseUrl: https://templaitor.example.com   # public URL: passkeys, links in emails, and the `aud` of API client
+                                          #   assertions (`${baseUrl}/oauth/token`) depend on it; HTTPS in production
 port: 3000
-dataDir: ./data
-# secret: …              # prefer TEMPLAITOR_SECRET in the environment
-signup: invite           # open · invite
-# owner: ops@example.com # or TEMPLAITOR_OWNER: the instance owner, with no setup page. Without it, a service with
-                         #   no owner prints a setup token and is claimed at /setup/ (token + email + SMTP)
-trustProxy: true
+# host: 0.0.0.0
+# appName: templaitor    # shown in page titles and in the service's emails
+dataDir: ./data          # SQLite database, application projects (fs storage) and caches
+# secret: …              # prefer TEMPLAITOR_SECRET (≥ 32 characters, keep it stable): encrypts the stored SMTP
+                         #   passwords and hashes the API keys and session tokens
+trustProxy: true         # behind a reverse proxy: take the client IP from X-Forwarded-For
+
+# The owner administers every application and the instance (/admin/). Without `owner`, a service with no owner
+# starts in setup mode: it prints a setup token in its log, and /setup/ claims the instance with that token, the
+# owner's email and the system SMTP (a code is sent to that email through that SMTP).
+# owner: ops@example.com # or TEMPLAITOR_OWNER: names the owner at start, without the setup page (then the system
+                         #   SMTP must come from `smtp` below). Recovery from the server: `templaitor owner --email …`
+signup: invite           # open · invite (existing users and invited emails only). The default: the owner can
+                         #   change it in /admin/ → Access and ownership, and that choice wins over this value
+
 database:
-  driver: sqlite         # sqlite (file in dataDir) · postgres (several instances)
+  driver: sqlite         # sqlite (a file in dataDir: one instance) · postgres (several instances)
+  # file: templaitor.db
   # url: postgres://user:pass@host:5432/templaitor   # or TEMPLAITOR_DATABASE_URL
 storage:
-  driver: fs             # fs (folder per app) · db (files in the database)
-  dir: apps              # fs: one project per app under dataDir/apps/<slug>
-  projects:              # fs: apps mapped to existing folders (e.g. a git checkout)
+  driver: fs             # fs (a project folder per application) · db (files in the database: use it with postgres)
+  dir: apps              # fs: one project per application under dataDir/apps/<slug>
+  projects:              # fs: applications mapped to existing folders (e.g. a git checkout)
     # acme: /srv/acme/emails
-smtp:                    # system SMTP: sign-in codes and invitations (without it, the one entered at /setup/)
+
+# System SMTP: the service's own emails (sign-in codes, invitations). Defined here, /admin/ shows it read-only;
+# without it, the one entered at /setup/ is used (the owner edits it in /admin/ → System SMTP). Applications send
+# their emails with their own SMTP (/admin/ → SMTP).
+smtp:
   host: smtp.example.com
   port: 587
+  secure: false          # true: TLS from the start (port 465)
   user: templaitor
+  # pass: …              # prefer TEMPLAITOR_SMTP_PASS
   from: "templaitor <no-reply@example.com>"
+
 send:
-  maxAttempts: 6
-  rateLimitPerMinute: 120
-  retentionDays: 30      # HTML/text/attachments of sent messages are purged after this (0 = keep)
+  maxAttempts: 6         # retries 30 s → 6 h, then the message is failed (admins can retry it from /history/)
+  rateLimitPerMinute: 120  # per application
+  retentionDays: 30      # the HTML/text/attachments of sent messages are purged after this; metadata stays (0 = keep)
+
+# pdf:
+#   fontHosts: [fonts.googleapis.com, fonts.gstatic.com]  # web fonts downloaded and embedded in PDFs (none: off)
+
+# Project mode: serve ONE templaitor project (e.g. the repository being deployed), read-only, as the application
+# "project"; no other applications can be created.
+# project: .             # or TEMPLAITOR_PROJECT
+# apiKeys: []            # or TEMPLAITOR_API_KEYS (comma separated, ≥ 24 characters each)
+# admins: []             # or TEMPLAITOR_ADMINS: admins of the project (send history, SMTP, more API access)

@@ -63,6 +63,11 @@ binary pinned in the `Dockerfile` by version and SHA-256; the hosted service val
 replica with a `ReadWriteOnce` PVC; more replicas need `config.database.driver=postgres` and
 `config.storage=db` (the chart refuses other combinations). `TEMPLAITOR_SECRET` is generated on install and
 kept across upgrades; the PVC and the Secret survive `helm uninstall`.
+Without `config.owner`, the service starts in **setup mode** and prints a setup token in the pod log (valid
+for 1 hour; every restart prints a new one). The install notes show the command to read it
+(`kubectl logs deploy/<release> | grep -A4 'has no owner'`); then open `/setup/`. Anyone who can read the
+pod log can claim the instance, so claim it right after installing, or set `config.owner` (and
+`config.smtp`) to skip the setup page.
 
 ## Quick start
 
@@ -618,6 +623,114 @@ curl https://templaitor.example.com/v1/send -H "Authorization: Bearer tpl_…" -
 | `GET /v1/messages/:id` | `queued` · `sending` · `sent` · `failed`, attempts, last error, `version` used (`{ number, rev, short }` or `null`) |
 | `GET /v1/templates` | the application's templates and languages |
 
+**API clients with `private_key_jwt`**: an API key is a shared secret: whoever reads it can send. An API
+client keeps its private key, and templaitor stores only the public one. The client signs a short JWT with
+its private key (a *client assertion*, RFC 7523) and exchanges it for a 15-minute access token:
+
+1. Create a key pair. EC P-256 (ES256) is shown here; RSA ≥ 2048 (RS256, PS256) and Ed25519 (EdDSA) work too:
+
+   ```bash
+   openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out private.pem
+   openssl ec -in private.pem -pubout -out public.pem
+   ```
+
+2. Register the client in `/admin/` → *API access* → *New API client*:
+   - Give it a name and scopes: `send` (`/v1/send`), `render` (`/v1/render`) and `read` (templates, versions,
+     schema, messages).
+   - Give it its public key: paste `public.pem` (or a JWK), or give a `jwks_uri`. With a `jwks_uri`,
+     templaitor fetches the keys from there, so the client rotates its keys without coming back here.
+   - Copy its client ID (`tplc_…`). The same is available through the API: `POST /apps/:id/clients`.
+3. Sign an assertion and post it to `/oauth/token`:
+   - Claims: `iss` = `sub` = the client ID, `aud` = `https://<your templaitor>/oauth/token`, `exp` at most
+     5 minutes ahead, and a unique `jti` (each assertion works once).
+   - The header needs a `kid` only when the client has several keys. The `kid` is the JWK's own, or else its
+     RFC 7638 thumbprint, as *API access* shows it.
+4. Send with `Authorization: Bearer tplat_…` until the token expires, then get a new one.
+
+Disabling the client, changing its scopes or its `jwks_uri`, or deleting it revokes its tokens at once.
+Discovery: `GET /.well-known/oauth-authorization-server`.
+
+```js
+// npm install jose   (Node ≥ 18)
+import fs from 'node:fs'
+import { SignJWT, importPKCS8 } from 'jose'
+
+const BASE = process.env.TEMPLAITOR_URL ?? 'https://templaitor.example.com'
+const CLIENT_ID = process.env.TEMPLAITOR_CLIENT_ID ?? 'tplc_…'
+const key = await importPKCS8(fs.readFileSync('private.pem', 'utf8'), 'ES256')
+
+let cached = null // { token, until }: an access token lasts 15 minutes, reuse it
+async function accessToken() {
+  if (cached && Date.now() < cached.until) return cached.token
+  const assertion = await new SignJWT({})
+    .setProtectedHeader({ alg: 'ES256' }) // + kid when the client has several keys
+    .setIssuer(CLIENT_ID).setSubject(CLIENT_ID)
+    .setAudience(`${BASE}/oauth/token`)
+    .setJti(crypto.randomUUID()) // single use
+    .setIssuedAt().setExpirationTime('2m')
+    .sign(key)
+  const res = await fetch(`${BASE}/oauth/token`, {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+      client_assertion: assertion,
+      scope: 'send',
+    }),
+  })
+  const body = await res.json()
+  if (!res.ok) throw new Error(`${body.error}: ${body.error_description}`)
+  cached = { token: body.access_token, until: Date.now() + (body.expires_in - 60) * 1000 }
+  return cached.token
+}
+
+const res = await fetch(`${BASE}/v1/send`, {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ template: 'general/welcome', lang: 'en', to: 'ada@example.com', data: { name: 'Ada' } }),
+})
+console.log(res.status, await res.json()) // 202 { id, status: 'queued', … }
+```
+
+```python
+# pip install "pyjwt[crypto]" requests
+import os, time, uuid
+import jwt, requests
+
+BASE = os.environ.get("TEMPLAITOR_URL", "https://templaitor.example.com")
+CLIENT_ID = os.environ.get("TEMPLAITOR_CLIENT_ID", "tplc_…")
+with open("private.pem") as f:
+    PRIVATE_KEY = f.read()
+
+_cached = {"token": None, "until": 0}  # an access token lasts 15 minutes: reuse it
+
+def access_token():
+    if _cached["token"] and time.time() < _cached["until"]:
+        return _cached["token"]
+    now = int(time.time())
+    assertion = jwt.encode(
+        {"iss": CLIENT_ID, "sub": CLIENT_ID, "aud": f"{BASE}/oauth/token",
+         "iat": now, "exp": now + 120, "jti": str(uuid.uuid4())},  # jti: single use
+        PRIVATE_KEY, algorithm="ES256",  # headers={"kid": …} when the client has several keys
+    )
+    r = requests.post(f"{BASE}/oauth/token", data={
+        "grant_type": "client_credentials",
+        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        "client_assertion": assertion,
+        "scope": "send",
+    })
+    body = r.json()
+    if not r.ok:
+        raise RuntimeError(f"{body['error']}: {body.get('error_description')}")
+    _cached.update(token=body["access_token"], until=time.time() + body["expires_in"] - 60)
+    return _cached["token"]
+
+r = requests.post(f"{BASE}/v1/send",
+                  headers={"Authorization": f"Bearer {access_token()}"},
+                  json={"template": "general/welcome", "lang": "en", "to": "ada@example.com", "data": {"name": "Ada"}})
+print(r.status_code, r.json())  # 202 {'id': …, 'status': 'queued', …}
+```
+
 - **Security**: PDFs are rendered in a **sandbox** (only `data:` URLs and the project's static files load:
   no `file:///…` of the server, no network). Web fonts are downloaded by templaitor itself from the hosts of the
   service's `pdf.fontHosts` (`TEMPLAITOR_PDF_FONT_HOSTS`; Google Fonts by default, `none` turns it off) and
@@ -640,7 +753,7 @@ up the data volume (SQLite database and application projects). Plan: [`ROADMAP/2
 the service serves **one** templaitor project — in the Docker image, `/app`: the templates of this repository —
 as the application `project`: the send API (`/v1/send`, `/v1/render`, `/v1/versions`, `/v1/templates`) with
 API keys from `TEMPLAITOR_API_KEYS` (comma separated, ≥ 24 characters), the deployment's SMTP
-(`TEMPLAITOR_SMTP_*`) for the sends, admins from `TEMPLAITOR_ADMINS` (they sign in to see the send log, set
+(`TEMPLAITOR_SMTP_*`) for the sends, admins from `TEMPLAITOR_ADMINS` (they sign in to see the send history, set
 another SMTP or create more API keys), sign-up by invitation, and a **read-only** editor: the templates change
 in the repository and are deployed again. No other applications can be created. The image has no `.git`, so
 the version history goes in as a snapshot (`templaitor versions export` → `.templaitor/versions.json`; CI

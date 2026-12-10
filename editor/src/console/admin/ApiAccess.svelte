@@ -92,20 +92,24 @@
 <p class="note">Clients sign a short JWT with their private key and exchange it at <code>/oauth/token</code> for a 15-minute access token. Only the public key is stored here.</p>
 <div class="scroll">
 <table class="data">
-  <thead><tr><th scope="col">Name</th><th scope="col">Client ID</th><th scope="col">Scopes</th><th scope="col">Last used</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+  <thead><tr><th scope="col">Name</th><th scope="col">Client ID</th><th scope="col">Scopes</th><th scope="col">Keys (kid)</th><th scope="col">Last used</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
   <tbody>
     {#each clients as c (c.id)}
       <tr class:off={!c.enabled}>
         <td>{c.name}{c.enabled ? '' : ' (disabled)'}</td>
         <td><button class="ghost mono" title="Copy the client ID" onclick={() => copy(c.id)}>{c.id}</button></td>
         <td>{c.scopes.join(' ')}</td>
+        <td>
+          {#if c.jwksUri}<span title={c.jwksUri}>from its JWKS URL</span>
+          {:else}{#each c.keys as k (k.id)}<button class="ghost mono kid" title={`Copy the kid ${k.kid} (${k.kty})`} onclick={() => copy(k.kid)}>{k.kid.length > 14 ? `${k.kid.slice(0, 12)}…` : k.kid}</button>{/each}{/if}
+        </td>
         <td>{when(c.lastUsedAt)}</td>
         <td><div class="row">
           <button class="ghost" onclick={() => toggleClient(c)} disabled={busy}>{c.enabled ? 'Disable' : 'Enable'}</button>
           <button class="ghost danger" onclick={() => deleteClient(c)} disabled={busy}>Delete</button>
         </div></td>
       </tr>
-    {:else}<tr><td colspan="5" class="muted">No API clients</td></tr>{/each}
+    {:else}<tr><td colspan="6" class="muted">No API clients</td></tr>{/each}
   </tbody>
 </table>
 </div>
@@ -139,6 +143,7 @@
 
 <style>
   .newkey { flex: 1; word-break: break-all; }
+  .kid { display: block; padding: 0 4px; }
   .client-form { display: grid; gap: 4px; margin-top: 8px; }
   .client-form textarea { width: 100%; }
 </style>
