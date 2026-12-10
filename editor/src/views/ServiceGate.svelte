@@ -86,6 +86,10 @@
         <button class="primary wide" disabled={busy}>Sign in</button>
       </form>
       <button class="ghost wide" onclick={() => { step = 'email'; code = ''; error = '' }}><Icon name="arrow-left" size={14} /> Use another email</button>
+    {:else if !session.canCreateApps}
+      <h1>No application yet</h1>
+      <p class="muted">Signed in as {session.user?.email}. You are not a member of any application: ask an admin of one to invite you, then sign in again.</p>
+      <button class="ghost wide" onclick={() => session.logout()}>Sign out</button>
     {:else}
       <h1>Create your application</h1>
       <p class="muted">Signed in as {session.user?.email}. Applications hold templates, members, the SMTP and the API keys.</p>

@@ -1,7 +1,7 @@
 // `templaitor serve`: the hosted service (users, applications, editor per app, send API).
 import http from 'node:http'
 import { loadServiceConfig } from './config.js'
-import { createService } from './service.js'
+import { createService } from './app.js'
 
 export async function serve({ cwd, file, port, host } = {}) {
   const config = loadServiceConfig({ cwd, file, overrides: { ...(port ? { port: Number(port) } : {}), ...(host ? { host } : {}) } })
@@ -35,4 +35,26 @@ export async function serve({ cwd, file, port, host } = {}) {
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   return { server, service, config }
+}
+
+/**
+ * `templaitor owner --email …`: hands the ownership of the instance over from the server (recovery when the
+ * owner's email is gone, or to claim the instance without the setup page). Needs database access, like setup.
+ */
+export async function setOwner({ cwd, file, email, env = process.env }) {
+  const { openDatabase } = await import('./db/index.js')
+  const { createRepo, normEmail } = await import('./repo.js')
+  email = normEmail(email)
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Usage: templaitor owner --email <address>')
+  const config = loadServiceConfig({ cwd, file, env })
+  const db = await openDatabase(config.database)
+  try {
+    const repo = createRepo(db)
+    const previous = await repo.owner()
+    const user = await repo.userByEmail(email) ?? await repo.createUser(email, email.split('@')[0])
+    await repo.setOwner(user.id)
+    return { email: user.email, previous: previous?.email ?? null }
+  } finally {
+    await db.close()
+  }
 }

@@ -23,8 +23,10 @@ const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
   '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2',
 }
-// editor API calls a viewer may make (read and render only)
-const VIEWER_POSTS = new Set(['/api/preview', '/api/pdf', '/api/pdf/validate', '/api/attachment'])
+// editor API calls that only read or render (allowed on read-only project applications)
+const READ_POSTS = new Set(['/api/preview', '/api/pdf', '/api/pdf/validate', '/api/attachment'])
+/** Who may create applications (instance setting `appCreation`) */
+const APP_CREATION = ['owner', 'anyone']
 
 export async function createService(config, { transportFactory, mailTransportFactory, log = console.log, editorDist = EDITOR_DIST } = {}) {
   setPdfSandbox(true, { fontHosts: config.pdf?.fontHosts })
@@ -40,7 +42,7 @@ export async function createService(config, { transportFactory, mailTransportFac
   const sender = createSender({ config, repo, workspaces, transportFactory, log })
   const origin = new URL(config.baseUrl).origin
 
-  // project mode: the application "project" maps the deployed folder; the configured admins own it
+  // project mode: the application "project" maps the deployed folder; the configured admins administer it
   if (config.project) {
     if (!fs.existsSync(path.join(config.project.dir, 'templaitor.config.yml'))) throw new Error(`No templaitor project in ${config.project.dir} (TEMPLAITOR_PROJECT)`)
     let app = await repo.appBySlug(config.project.slug)
@@ -50,8 +52,8 @@ export async function createService(config, { transportFactory, mailTransportFac
     }
     for (const email of config.project.admins) {
       const user = await repo.userByEmail(email) ?? await repo.createUser(email)
-      if (!await repo.membership(app.id, user.id)) await repo.addMember(app.id, user.id, 'owner')
-      else await repo.setRole(app.id, user.id, 'owner')
+      if (!await repo.membership(app.id, user.id)) await repo.addMember(app.id, user.id, 'admin')
+      else await repo.setRole(app.id, user.id, 'admin')
     }
   }
 
@@ -63,13 +65,35 @@ export async function createService(config, { transportFactory, mailTransportFac
     if (!ctx.auth) throw httpError(401, 'Sign in first')
     return ctx.auth.user
   }
-  const appFor = async (ctx, id, minRole = 'viewer') => {
+  const isOwner = (user) => Number(user?.is_owner) === 1
+  const requireOwner = (ctx) => {
+    const user = requireUser(ctx)
+    if (!isOwner(user)) throw httpError(403, 'Only the owner of this templaitor can do this')
+    return user
+  }
+  /** Role of a user in an application: their membership's, or admin for the instance owner */
+  const roleIn = async (app, user) => isOwner(user) ? 'admin' : (await repo.membership(app.id, user.id))?.role ?? null
+  const appFor = async (ctx, id, minRole = 'member') => {
     const user = requireUser(ctx)
     const app = await repo.appById(id)
-    const m = app && await repo.membership(app.id, user.id)
-    if (!m) throw httpError(404, 'Application not found')
-    if (!roleAtLeast(m.role, minRole)) throw httpError(403, `This action needs the ${minRole} role`)
-    return { app, role: m.role, user }
+    const role = app && await roleIn(app, user)
+    if (!role) throw httpError(404, 'Application not found')
+    if (!roleAtLeast(role, minRole)) throw httpError(403, `This action needs the ${minRole} role`)
+    return { app, role, user }
+  }
+  /** Who may create applications: the owner (default) or any signed-in user */
+  const appCreation = async () => {
+    const value = await repo.setting('appCreation')
+    return APP_CREATION.includes(value) ? value : 'owner'
+  }
+  const canCreateApps = async (user) => !config.project && (isOwner(user) || await appCreation() === 'anyone')
+  const instanceView = async () => {
+    const owner = await repo.owner()
+    return {
+      owner: owner ? { id: owner.id, email: owner.email, name: owner.name } : null,
+      appCreation: await appCreation(),
+      apps: (await repo.allApps()).map(a => ({ id: a.id, slug: a.slug, name: a.name, members: a.members, created_at: a.created_at })),
+    }
   }
   const isProjectApp = (app) => !!config.project && app?.slug === config.project.slug
   const appView = (app, role) => ({
@@ -115,7 +139,8 @@ export async function createService(config, { transportFactory, mailTransportFac
       return {
         mode: 'service',
         appName: config.appName,
-        user: { id: user.id, email: user.email, name: user.name, passkeys: (await repo.passkeysOf(user.id)).length },
+        user: { id: user.id, email: user.email, name: user.name, passkeys: (await repo.passkeysOf(user.id)).length, owner: isOwner(user) },
+        canCreateApps: await canCreateApps(user),
         apps: apps.map(o => appView(o, o.role)),
         activeApp: active ? appView(active, active.role) : null,
       }
@@ -132,15 +157,38 @@ export async function createService(config, { transportFactory, mailTransportFac
     ['DELETE', '/auth/passkeys/:id', async (ctx) => { await repo.deletePasskey(requireUser(ctx).id, ctx.params.id); return { ok: true } }],
     ['PATCH', '/auth/me', async (ctx) => { await repo.updateUser(requireUser(ctx).id, { name: String(ctx.body.name || '').trim().slice(0, 80) }); return { ok: true } }],
 
+    // the instance (owner only): settings and ownership
+    ['GET', '/instance', async (ctx) => { requireOwner(ctx); return instanceView() }],
+    ['PATCH', '/instance', async (ctx) => {
+      requireOwner(ctx)
+      if (ctx.body.appCreation !== undefined) {
+        if (!APP_CREATION.includes(ctx.body.appCreation)) throw httpError(400, `appCreation is one of ${APP_CREATION.join(', ')}`)
+        await repo.setSetting('appCreation', ctx.body.appCreation)
+      }
+      return instanceView()
+    }],
+    ['POST', '/instance/owner', async (ctx) => {
+      const owner = requireOwner(ctx)
+      const email = normEmail(ctx.body.email)
+      const target = email && await repo.userByEmail(email)
+      // only someone who already has an account: a typo must not hand the instance over to a stranger
+      if (!target) throw httpError(404, `${email || 'That email'} has no account here: they have to sign in once first`)
+      if (target.id === owner.id) throw httpError(409, 'You are already the owner')
+      await repo.setOwner(target.id)
+      log?.(`templaitor owner: ${target.email} (transferred by ${owner.email})`)
+      return instanceView()
+    }],
+
     // applications
     ['GET', '/apps', async (ctx) => (await repo.appsOfUser(requireUser(ctx).id)).map(o => appView(o, o.role))],
     ['POST', '/apps', async (ctx) => {
       const user = requireUser(ctx)
       if (config.project) throw httpError(403, 'This deployment serves one project: applications cannot be created')
+      if (!await canCreateApps(user)) throw httpError(403, 'Only the owner of this templaitor can create applications')
       const name = String(ctx.body.name || '').trim().slice(0, 80)
       if (!name) throw httpError(400, 'The application needs a name')
       const slug = await uniqueSlug(repo, ctx.body.slug || name)
-      const app = await repo.createApp({ name, slug, ownerId: user.id })
+      const app = await repo.createApp({ name, slug, adminId: user.id })
       try {
         await storage.scaffold(app, { starter: ctx.body.starter === 'demo' ? 'demo' : 'blank' })
       } catch (e) {
@@ -148,7 +196,7 @@ export async function createService(config, { transportFactory, mailTransportFac
         throw httpError(500, `Could not create the project: ${e.message}`)
       }
       await repo.setActiveApp(ctx.auth.session.id, app.id)
-      return appView(app, 'owner')
+      return appView(app, 'admin')
     }],
     ['POST', '/apps/:id/activate', async (ctx) => {
       const { app, role } = await appFor(ctx, ctx.params.id)
@@ -167,7 +215,9 @@ export async function createService(config, { transportFactory, mailTransportFac
       return { ok: true }
     }],
     ['DELETE', '/apps/:id', async (ctx) => {
-      const { app } = await appFor(ctx, ctx.params.id, 'owner')
+      // the owner deletes applications; so do their admins when anyone may create them (self-service)
+      const { app, user } = await appFor(ctx, ctx.params.id, 'admin')
+      if (!isOwner(user) && await appCreation() !== 'anyone') throw httpError(403, 'Only the owner of this templaitor can delete applications')
       if (ctx.body.confirm !== app.slug) throw httpError(400, `Confirm with the application slug (${app.slug})`)
       await repo.deleteApp(app.id)
       storage.remove(app)
@@ -181,9 +231,9 @@ export async function createService(config, { transportFactory, mailTransportFac
       return { members: await repo.members(app.id), invitations: roleAtLeast(role, 'admin') ? await repo.invitations(app.id) : [] }
     }],
     ['POST', '/apps/:id/invitations', async (ctx) => {
-      const { app, role, user } = await appFor(ctx, ctx.params.id, 'admin')
+      const { app, user } = await appFor(ctx, ctx.params.id, 'admin')
       const email = normEmail(ctx.body.email)
-      const newRole = checkRole(ctx.body.role || 'editor', role)
+      const newRole = checkRole(ctx.body.role || 'member')
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw httpError(400, 'Enter a valid email address')
       const existing = await repo.userByEmail(email)
       if (existing && await repo.membership(app.id, existing.id)) throw httpError(409, `${email} is already a member`)
@@ -197,22 +247,17 @@ export async function createService(config, { transportFactory, mailTransportFac
       return { ok: true }
     }],
     ['PATCH', '/apps/:id/members/:uid', async (ctx) => {
-      const { app, role } = await appFor(ctx, ctx.params.id, 'admin')
+      const { app } = await appFor(ctx, ctx.params.id, 'admin')
       const target = await repo.membership(app.id, ctx.params.uid)
       if (!target) throw httpError(404, 'Member not found')
-      const newRole = checkRole(ctx.body.role, role)
-      if (target.role === 'owner' && role !== 'owner') throw httpError(403, 'Only an owner can change an owner')
-      if (target.role === 'owner' && newRole !== 'owner' && await repo.countOwners(app.id) <= 1) throw httpError(409, 'The application needs at least one owner')
-      await repo.setRole(app.id, target.user_id, newRole)
+      await repo.setRole(app.id, target.user_id, checkRole(ctx.body.role))
       return { ok: true }
     }],
     ['DELETE', '/apps/:id/members/:uid', async (ctx) => {
       const self = ctx.params.uid === requireUser(ctx).id
-      const { app, role } = await appFor(ctx, ctx.params.id, self ? 'viewer' : 'admin')
+      const { app } = await appFor(ctx, ctx.params.id, self ? 'member' : 'admin')
       const target = await repo.membership(app.id, ctx.params.uid)
       if (!target) throw httpError(404, 'Member not found')
-      if (target.role === 'owner' && !self && role !== 'owner') throw httpError(403, 'Only an owner can remove an owner')
-      if (target.role === 'owner' && await repo.countOwners(app.id) <= 1) throw httpError(409, 'The application needs at least one owner')
       await repo.removeMember(app.id, target.user_id)
       return { ok: true }
     }],
@@ -370,17 +415,14 @@ export async function createService(config, { transportFactory, mailTransportFac
   async function editorRequest(ctx, url) {
     const user = requireUser(ctx)
     const appId = ctx.auth.session.active_app_id
-    const m = appId && await repo.membership(appId, user.id)
-    if (!m) throw httpError(409, 'Choose or create an application first')
+    const app = appId && await repo.appById(appId)
+    if (!app || !await roleIn(app, user)) throw httpError(409, 'Choose or create an application first')
     const write = !['GET', 'HEAD'].includes(ctx.req.method)
-    if (write && !roleAtLeast(m.role, 'editor') && !(ctx.req.method === 'POST' && VIEWER_POSTS.has(url.pathname))) {
-      throw httpError(403, 'Your role in this application is read-only (viewer)')
-    }
     const ws = await workspaces.get(appId)
-    if (write && isProjectApp(ws.app) && !VIEWER_POSTS.has(url.pathname)) {
+    if (write && isProjectApp(ws.app) && !READ_POSTS.has(url.pathname)) {
       throw httpError(403, 'The templates of this deployment come from its repository: change them there and deploy again')
     }
-    if (write && storage.driver === 'db' && !VIEWER_POSTS.has(url.pathname)) {
+    if (write && storage.driver === 'db' && !READ_POSTS.has(url.pathname)) {
       // db storage: the changes reach the database before the response is sent (read-your-writes,
       // also from other instances)
       const res = ctx.res
@@ -433,9 +475,8 @@ function compile(pattern) {
   return { re, keys }
 }
 
-function checkRole(role, actorRole) {
+function checkRole(role) {
   if (!ROLES.includes(role)) throw httpError(400, `Unknown role ${role} (${ROLES.join(', ')})`)
-  if (role === 'owner' && actorRole !== 'owner') throw httpError(403, 'Only an owner can grant the owner role')
   return role
 }
 

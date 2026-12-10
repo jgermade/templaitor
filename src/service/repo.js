@@ -2,7 +2,8 @@
 // timestamps in ms) so each database adapter only has to provide get/all/run/exec/tx (async).
 import { randomId } from './crypto.js'
 
-export const ROLES = ['viewer', 'editor', 'admin', 'owner']
+/** Roles inside an application (the instance owner is an implicit admin of every application) */
+export const ROLES = ['member', 'admin']
 export const roleAtLeast = (role, min) => ROLES.indexOf(role) >= ROLES.indexOf(min)
 
 const now = () => Date.now()
@@ -94,25 +95,28 @@ export function createRepo(db) {
     // ── Applications ──
     appById: async (id) => parseApp(await db.get('SELECT * FROM apps WHERE id = ?', id)),
     appBySlug: async (slug) => parseApp(await db.get('SELECT * FROM apps WHERE slug = ?', slug)),
-    async createApp({ name, slug, ownerId }) {
+    async createApp({ name, slug, adminId }) {
       const id = randomId()
       await db.tx(async () => {
         await db.run('INSERT INTO apps (id, slug, name, created_at) VALUES (?, ?, ?, ?)', id, slug, name, now())
-        if (ownerId) await db.run('INSERT INTO memberships (app_id, user_id, role, created_at) VALUES (?, ?, ?, ?)', id, ownerId, 'owner', now())
+        if (adminId) await db.run('INSERT INTO memberships (app_id, user_id, role, created_at) VALUES (?, ?, ?, ?)', id, adminId, 'admin', now())
       })
       return repo.appById(id)
     },
     renameApp: (id, name) => db.run('UPDATE apps SET name = ? WHERE id = ?', name, id),
     setAppSmtp: (id, smtp) => db.run('UPDATE apps SET smtp = ? WHERE id = ?', JSON.stringify(smtp || {}), id),
     deleteApp: (id) => db.run('DELETE FROM apps WHERE id = ?', id),
-    appsOfUser: async (userId) => (await db.all(`SELECT o.*, m.role FROM memberships m JOIN apps o ON o.id = m.app_id
-      WHERE m.user_id = ? ORDER BY o.name`, userId)).map(parseApp),
+    /** Applications of a user with their role in each: every application for the instance owner (admin) */
+    appsOfUser: async (userId) => (await db.all(`SELECT a.*, CASE WHEN u.is_owner = 1 THEN 'admin' ELSE m.role END AS role
+      FROM users u CROSS JOIN apps a LEFT JOIN memberships m ON m.app_id = a.id AND m.user_id = u.id
+      WHERE u.id = ? AND (u.is_owner = 1 OR m.user_id IS NOT NULL) ORDER BY a.name`, userId)).map(parseApp),
+    allApps: async () => (await db.all(`SELECT a.*, (SELECT COUNT(*) FROM memberships m WHERE m.app_id = a.id) AS members
+      FROM apps a ORDER BY a.name`)).map(a => ({ ...parseApp(a), members: Number(a.members) })),
 
     // ── Memberships and invitations ──
     membership: (appId, userId) => db.get('SELECT * FROM memberships WHERE app_id = ? AND user_id = ?', appId, userId),
     members: async (appId) => (await db.all(`SELECT u.id, u.email, u.name, m.role, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id
       WHERE m.app_id = ? ORDER BY u.email`, appId)).map(numbers),
-    countOwners: async (appId) => count(await db.get("SELECT COUNT(*) AS n FROM memberships WHERE app_id = ? AND role = 'owner'", appId)),
     addMember: (appId, userId, role) => db.run(`INSERT INTO memberships (app_id, user_id, role, created_at) VALUES (?, ?, ?, ?)
       ON CONFLICT (app_id, user_id) DO NOTHING`, appId, userId, role, now()),
     setRole: (appId, userId, role) => db.run('UPDATE memberships SET role = ? WHERE app_id = ? AND user_id = ?', role, appId, userId),

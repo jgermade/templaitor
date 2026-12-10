@@ -148,6 +148,7 @@
       <ul>
         <li><a href="#setup">Setup</a></li>
         <li><a href="#auth">Sign-in and account</a></li>
+        <li><a href="#instance">Instance</a></li>
         <li><a href="#apps">Applications</a></li>
         <li><a href="#members">Members and invitations</a></li>
         <li><a href="#smtp">SMTP</a></li>
@@ -182,11 +183,11 @@
       </div>
       <div class="note">
         <p><strong>Hosted service rules.</strong> Cookie-authenticated writes must come from the service's own origin
-          (<code>Origin</code> header), or they are rejected with <code>403</code>. Roles, from least to most:
-          <code>viewer</code> (read and render only: <code>GET</code>, plus <code>POST /api/preview</code>, <code>/api/pdf</code>,
-          <code>/api/pdf/validate</code> and <code>/api/attachment</code>), <code>editor</code> (edits templates),
-          <code>admin</code> (members, SMTP, API keys) and <code>owner</code>. In project mode the templates come from
-          the deployed repository: editor writes answer <code>403</code>.</p>
+          (<code>Origin</code> header), or they are rejected with <code>403</code>. Roles in an application:
+          <code>member</code> (the editor API: edits templates and versions, sends tests, reads the send log) and
+          <code>admin</code> (also the application's settings, members, SMTP and API keys). The <strong>owner</strong> of the
+          instance is an implicit admin of every application. In project mode the templates come from the deployed
+          repository: editor writes answer <code>403</code>.</p>
       </div>
 
       <h2 class="group" id="errors">Errors</h2>
@@ -512,8 +513,9 @@ HTTP/1.1 202 Accepted
         <p>The current session. Signed out: <code>{ mode: "service", user: null, signup, appName }</code>.
           (The local editor has no such route: that is how the editor tells both apart.)</p>
 <pre tabindex="0"><code>{ "mode": "service", "appName": "templaitor",
-  "user": { "id": "…", "email": "ada@example.com", "name": "Ada", "passkeys": 1 },
-  "apps": [{ "id": "…", "slug": "acme", "name": "Acme", "role": "owner", "storage": "fs", "mapped": false }],
+  "user": { "id": "…", "email": "ada@example.com", "name": "Ada", "passkeys": 1, "owner": false },
+  "canCreateApps": false,
+  "apps": [{ "id": "…", "slug": "acme", "name": "Acme", "role": "admin", "storage": "fs", "mapped": false }],
   "activeApp": { "id": "…", "slug": "acme", … } }</code></pre>
       </section>
 
@@ -574,19 +576,41 @@ HTTP/1.1 202 Accepted
         <p>Updates the profile: <code>{ name }</code> (80 characters at most).</p>
       </section>
 
+      <h3 id="instance">Instance</h3>
+      <p>The owner's settings of the whole templaitor. The instance view is
+        <code>{ owner: { id, email, name }, appCreation, apps: [{ id, slug, name, members, created_at }] }</code>.</p>
+      <section class="ep" id="get-instance" data-route="GET /instance">
+        <h4><span class="m get">GET</span> <code>/instance</code> <span class="auth">owner</span></h4>
+        <p>The instance view.</p>
+      </section>
+
+      <section class="ep" id="patch-instance" data-route="PATCH /instance">
+        <h4><span class="m patch">PATCH</span> <code>/instance</code> <span class="auth">owner</span></h4>
+        <p>Changes the settings: <code>{ appCreation }</code>: who creates applications, <code>owner</code> (default) or
+          <code>anyone</code> signed in (they become the admin of the applications they create, and may delete them).</p>
+      </section>
+
+      <section class="ep" id="post-instance-owner" data-route="POST /instance/owner">
+        <h4><span class="m post">POST</span> <code>/instance/owner</code> <span class="auth">owner</span></h4>
+        <p>Hands the ownership over: <code>{ email }</code> of someone who already has an account (<code>404</code> otherwise).
+          The previous owner keeps only their application memberships. From the server,
+          <code>templaitor owner --email …</code> does the same (recovery when the owner's email is gone).</p>
+      </section>
+
       <h3 id="apps">Applications</h3>
       <p>An application view is <code>{ id, slug, name, role, storage, mapped, project?, readOnly? }</code>.</p>
       <p>Applications were called organizations before: <code>/orgs/*</code> still answers as a deprecated alias of
         <code>/apps/*</code> (with <code>Deprecation</code> and <code>Link</code> headers) and will be removed in a later release.</p>
       <section class="ep" id="get-apps" data-route="GET /apps">
         <h4><span class="m get">GET</span> <code>/apps</code></h4>
-        <p>The applications of the signed-in user.</p>
+        <p>The applications of the signed-in user (every application, as an admin, for the owner).</p>
       </section>
 
       <section class="ep" id="post-apps" data-route="POST /apps">
         <h4><span class="m post">POST</span> <code>/apps</code></h4>
         <p>Creates an application and makes it active: <code>{ name, slug?, starter? }</code> (<code>starter</code>:
-          <code>demo</code> for the example templates, <code>blank</code> otherwise). <code>403</code> in project mode.</p>
+          <code>demo</code> for the example templates, <code>blank</code> otherwise). The creator becomes its admin.
+          <code>403</code> in project mode, and for anyone but the owner unless <code>appCreation</code> is <code>anyone</code>.</p>
       </section>
 
       <section class="ep" id="get-apps-id" data-route="GET /apps/:id">
@@ -601,7 +625,8 @@ HTTP/1.1 202 Accepted
 
       <section class="ep" id="delete-apps-id" data-route="DELETE /apps/:id">
         <h4><span class="m delete">DELETE</span> <code>/apps/:id</code> <span class="auth">owner</span></h4>
-        <p>Deletes the application and its templates: <code>{ confirm: "&lt;slug&gt;" }</code>.</p>
+        <p>Deletes the application and its templates: <code>{ confirm: "&lt;slug&gt;" }</code>. Its admins may too when
+          <code>appCreation</code> is <code>anyone</code>.</p>
       </section>
 
       <section class="ep" id="post-apps-id-activate" data-route="POST /apps/:id/activate">
@@ -617,7 +642,7 @@ HTTP/1.1 202 Accepted
 
       <section class="ep" id="post-apps-id-invitations" data-route="POST /apps/:id/invitations">
         <h4><span class="m post">POST</span> <code>/apps/:id/invitations</code> <span class="auth">admin</span></h4>
-        <p>Invites someone by email: <code>{ email, role? }</code> (<code>editor</code> by default; only an owner grants <code>owner</code>).
+        <p>Invites someone by email: <code>{ email, role? }</code> (<code>member</code> by default, or <code>admin</code>).
           Sends the invitation email.</p>
       </section>
 
@@ -628,7 +653,7 @@ HTTP/1.1 202 Accepted
 
       <section class="ep" id="patch-apps-id-members-uid" data-route="PATCH /apps/:id/members/:uid">
         <h4><span class="m patch">PATCH</span> <code>/apps/:id/members/:uid</code> <span class="auth">admin</span></h4>
-        <p>Changes a member's role: <code>{ role }</code>. The application always keeps at least one owner.</p>
+        <p>Changes a member's role: <code>{ role }</code>: <code>member</code> or <code>admin</code>.</p>
       </section>
 
       <section class="ep" id="delete-apps-id-members-uid" data-route="DELETE /apps/:id/members/:uid">

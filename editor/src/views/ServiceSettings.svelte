@@ -1,5 +1,6 @@
 <script>
   import Checkbox from '../components/Checkbox.svelte'
+  import Choice from '../components/Choice.svelte'
   import Icon from '../components/Icon.svelte'
   // Hosted service settings: application, members, SMTP, API keys, send log and account (passkeys).
   import { session, svc } from '../lib/service.svelte.js'
@@ -19,8 +20,17 @@
     ['members', 'Members'],
     ...(session.isAdmin ? [['smtp', 'SMTP'], ['keys', 'API keys']] : []),
     ['log', 'Send log'],
+    ...(session.isOwner ? [['instance', 'Instance']] : []),
     ['account', 'Account'],
   ])
+  const ROLE_OPTIONS = [
+    { value: 'member', label: 'Member', icon: 'pencil', title: 'Edits templates and reads the send log' },
+    { value: 'admin', label: 'Admin', icon: 'settings', title: 'Also manages members, SMTP and API keys' },
+  ]
+  const CREATION_OPTIONS = [
+    { value: 'owner', label: 'Only me (the owner)' },
+    { value: 'anyone', label: 'Anyone signed in' },
+  ]
 
   let members = $state({ members: [], invitations: [] })
   let smtp = $state(null)
@@ -33,7 +43,9 @@
   let applicationName = $state('')
   let userName = $state('')
   let inviteEmail = $state('')
-  let inviteRole = $state('editor')
+  let inviteRole = $state('member')
+  let instance = $state(null)
+  let newOwner = $state('')
 
   $effect(() => {
     if (open) { dialog?.showModal(); load(tab) } else dialog?.close()
@@ -55,6 +67,7 @@
       if (t === 'smtp') { smtp = await svc.get(`${base}/smtp`); smtpPassword = '' }
       if (t === 'keys') keys = await svc.get(`${base}/keys`)
       if (t === 'log') log = await svc.get(`${base}/messages?limit=100`)
+      if (t === 'instance') instance = await svc.get('/instance')
       if (t === 'account') { passkeys = await svc.get('/auth/passkeys'); userName = session.user.name }
     })
   }
@@ -84,6 +97,22 @@
     await svc.del(`${base}/members/${m.id}`)
     if (self) { location.hash = ''; location.reload() } else members = await svc.get(`${base}/members`)
   })
+  const setAppCreation = (value) => run(async () => {
+    instance = await svc.patch('/instance', { appCreation: value })
+    session.canCreateApps = true // the owner always may
+    store.notify(value === 'anyone' ? 'Anyone signed in can create applications' : 'Only you create applications', 'success')
+  })
+  const transferOwnership = (e) => {
+    e.preventDefault()
+    run(async () => {
+      const email = newOwner.trim()
+      const ok = await confirmDialog({ title: 'Transfer the ownership', message: `${email} becomes the owner of this templaitor, and you lose the owner's powers (you keep your application memberships).`, okLabel: 'Transfer', danger: true })
+      if (!ok) return
+      await svc.post('/instance/owner', { email })
+      location.hash = ''
+      location.reload()
+    })
+  }
   const cancelInvitation = (i) => run(async () => { await svc.del(`${base}/invitations/${i.id}`); members = await svc.get(`${base}/members`) })
 
   const saveSmtp = (e) => {
@@ -179,13 +208,15 @@
             </li>
           {/each}
         </ul>
-        <button onclick={() => run(async () => {
-          const name = await promptDialog({ title: 'New application', label: 'Name', okLabel: 'Create' })
-          if (!name) return
-          const o = await svc.post('/apps', { name })
-          await session.switchApp(o.id)
-        })}><Icon name="plus" size={13} /> New application</button>
-        {#if app.role === 'owner'}
+        {#if session.canCreateApps}
+          <button onclick={() => run(async () => {
+            const name = await promptDialog({ title: 'New application', label: 'Name', okLabel: 'Create' })
+            if (!name) return
+            const o = await svc.post('/apps', { name })
+            await session.switchApp(o.id)
+          })}><Icon name="plus" size={13} /> New application</button>
+        {/if}
+        {#if session.canDeleteApp}
           <h3 class="danger-zone">Danger zone</h3>
           <button class="danger" onclick={deleteApp}>Delete application</button>
         {/if}
@@ -200,10 +231,7 @@
                 <td>{m.email}{m.id === session.user.id ? ' (you)' : ''}</td>
                 <td>
                   {#if session.isAdmin && m.id !== session.user.id}
-                    <select aria-label={`Role of ${m.email}`} value={m.role} onchange={(e) => setRole(m, e.currentTarget.value)}>
-                      {#each ['viewer', 'editor', 'admin', ...(app.role === 'owner' ? ['owner'] : [])] as r}<option value={r}>{r}</option>{/each}
-                      {#if m.role === 'owner' && app.role !== 'owner'}<option value="owner">owner</option>{/if}
-                    </select>
+                    <Choice label={`Role of ${m.email}`} size="sm" value={m.role} options={ROLE_OPTIONS} disabled={busy} onchange={(r) => setRole(m, r)} />
                   {:else}{m.role}{/if}
                 </td>
                 <td>{#if session.isAdmin || m.id === session.user.id}<button class="ghost danger" onclick={() => removeMember(m)}>{m.id === session.user.id ? 'Leave' : 'Remove'}</button>{/if}</td>
@@ -221,12 +249,10 @@
           <h3>Invite</h3>
           <form class="row" onsubmit={invite}>
             <input type="email" required placeholder="email@company.com" aria-label="Email to invite" bind:value={inviteEmail} />
-            <select aria-label="Role" bind:value={inviteRole}>
-              {#each ['viewer', 'editor', 'admin', ...(app.role === 'owner' ? ['owner'] : [])] as r}<option value={r}>{r}</option>{/each}
-            </select>
+            <Choice label="Role" size="sm" bind:value={inviteRole} options={ROLE_OPTIONS} />
             <button class="primary" disabled={busy}>Invite</button>
           </form>
-          <p class="muted small">They sign in with that email (code or passkey) and join automatically. Roles: <b>viewer</b> reads and previews · <b>editor</b> edits and sends tests · <b>admin</b> manages members, SMTP and API keys · <b>owner</b> can delete the application.</p>
+          <p class="muted small">They sign in with that email (code or passkey) and join automatically. Roles: <b>member</b> edits templates, sends tests and reads the send log · <b>admin</b> also manages the application, its members, SMTP and API keys. The owner of this templaitor administers every application.</p>
         {/if}
 
       {:else if tab === 'smtp' && smtp}
@@ -293,6 +319,25 @@
             </tbody>
           </table>
         {/if}
+
+      {:else if tab === 'instance' && instance}
+        <h3>Who creates applications</h3>
+        <Choice label="Who creates applications" value={instance.appCreation} options={CREATION_OPTIONS} disabled={busy} onchange={setAppCreation} />
+        <p class="muted small">When anyone signed in may create applications, they become the admin of the ones they create and may delete them.</p>
+        <h3>Applications</h3>
+        <ul class="list">
+          {#each instance.apps as o}
+            <li><span>{o.name} <span class="muted">· {o.slug} · {o.members} {o.members === 1 ? 'member' : 'members'}</span></span>
+              {#if o.id === app.id}<span class="muted">current</span>{:else}<button onclick={() => session.switchApp(o.id)}>Open</button>{/if}
+            </li>
+          {/each}
+        </ul>
+        <h3 class="danger-zone">Transfer the ownership</h3>
+        <p class="muted small">The new owner needs an account here (they have signed in once). You can get the ownership back from the server with <code>templaitor owner --email …</code>.</p>
+        <form class="row" onsubmit={transferOwnership}>
+          <input type="email" required placeholder="new-owner@company.com" aria-label="Email of the new owner" bind:value={newOwner} />
+          <button class="danger" disabled={busy}>Transfer</button>
+        </form>
 
       {:else if tab === 'account'}
         <h3>Account</h3>

@@ -167,6 +167,12 @@ export const MIGRATIONS = [
     updated_at ${t.bigint} NOT NULL
   );
   `,
+  // application roles are admin / member: owner, admin → admin; editor, viewer → member (the owner is now
+  // the instance's, users.is_owner)
+  () => `
+  UPDATE memberships SET role = CASE WHEN role IN ('owner', 'admin') THEN 'admin' ELSE 'member' END;
+  UPDATE invitations SET role = CASE WHEN role IN ('owner', 'admin') THEN 'admin' ELSE 'member' END;
+  `,
 ]
 
 /** Applies the pending migrations (each one in a transaction) */

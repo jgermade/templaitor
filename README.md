@@ -560,9 +560,12 @@ tools do not change: `templaitor editor`, `make up` and `compile` keep working a
   `TEMPLAITOR_OWNER`. An `smtp` in `templaitor.server.yml` / env is used instead of the stored one.
 - **Login** without passwords: a 6-digit **code by email** (10 min, 5 attempts) or a **passkey** (WebAuthn).
   Sessions are `HttpOnly` cookies; cross-site writes are rejected.
-- **Applications** with members and roles: `viewer` (reads and previews) · `editor` (edits, sends tests)
-  · `admin` (members, SMTP, API keys) · `owner` (deletes the application). Invitations by email; `signup:
-  invite` only lets invited emails in. A new application starts blank or from the demo project.
+- **Roles**: the **owner** of the instance (exactly one) administers every application, decides who creates
+  applications (the owner, by default, or anyone signed in) and can hand the ownership over (also from the
+  server: `templaitor owner --email …`). Inside an application: `member` (edits templates, sends tests,
+  reads the send log) · `admin` (also members, SMTP, API keys). Upgraded installations map `owner`/`admin`
+  to `admin` and `editor`/`viewer` to `member`.
+- **Applications** with members and invitations by email; `signup: invite` only lets invited emails in. A new application starts blank or from the demo project.
   Applications were called *organizations* before: `/orgs/*` still answers as a deprecated alias of `/apps/*`.
 - **Editor per application**: the same editor, working on the application's project; an application
   switcher and the settings (members, SMTP, API keys, send log, account and passkeys) are in the top bar.
@@ -622,7 +625,7 @@ up the data volume (SQLite database and application projects). Plan: [`ROADMAP/2
 the service serves **one** templaitor project — in the Docker image, `/app`: the templates of this repository —
 as the application `project`: the send API (`/v1/send`, `/v1/render`, `/v1/versions`, `/v1/templates`) with
 API keys from `TEMPLAITOR_API_KEYS` (comma separated, ≥ 24 characters), the deployment's SMTP
-(`TEMPLAITOR_SMTP_*`) for the sends, owners from `TEMPLAITOR_ADMINS` (they sign in to see the send log, set
+(`TEMPLAITOR_SMTP_*`) for the sends, admins from `TEMPLAITOR_ADMINS` (they sign in to see the send log, set
 another SMTP or create more API keys), sign-up by invitation, and a **read-only** editor: the templates change
 in the repository and are deployed again. No other applications can be created. The image has no `.git`, so
 the version history goes in as a snapshot (`templaitor versions export` → `.templaitor/versions.json`; CI

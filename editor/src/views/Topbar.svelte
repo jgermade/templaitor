@@ -123,7 +123,7 @@
       {store.dirty ? 'Save' : 'Saved'}
     </button>
   {:else}
-    <span class="readonly" title={session.activeApp?.readOnly ? "The templates of this deployment come from its repository" : "Your role in this application is viewer"}>Read-only</span>
+    <span class="readonly" title="The templates of this deployment come from its repository">Read-only</span>
   {/if}
 
   <div class="flags" role="group" aria-label="Language">

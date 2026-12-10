@@ -66,6 +66,8 @@ async function startService(overrides = {}, pgAdminUrl = null) {
     },
   })
   const service = await createService(config, { transportFactory, mailTransportFactory, log: process.env.DEBUG_SVC ? console.log : null })
+  // self-service: anyone signed in creates applications (the owner-only default is tested on its own)
+  if (!await service.setup.needsSetup()) await service.repo.setSetting('appCreation', 'anyone')
   server.on('request', service.handler)
   return {
     service, baseUrl, sent, mails, config,
@@ -144,7 +146,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     await ada.login('ada@example.com')
     const app = (await ada.post('/apps', { name: 'Acme Corp', starter: 'demo' })).data
     assert.equal(app.slug, 'acme-corp')
-    assert.equal(app.role, 'owner')
+    assert.equal(app.role, 'admin')
     const tpls = (await ada.get('/api/templates')).data
     assert.ok(tpls.some(t => t.id === 'orders/order-confirmation'))
     const blank = (await ada.post('/apps', { name: 'Acme Corp' })).data
@@ -155,31 +157,91 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     // cross-site writes are blocked
     assert.equal((await ada.post('/apps', { name: 'x' }, { Origin: 'https://evil.example' })).status, 403)
 
-    // invite a viewer: read and preview, no writes
-    const inv = await ada.post(`/apps/${app.id}/invitations`, { email: 'bob@example.com', role: 'viewer' })
+    // roles are member and admin (viewer, editor and owner are gone)
+    assert.equal((await ada.post(`/apps/${app.id}/invitations`, { email: 'bob@example.com', role: 'viewer' })).status, 400)
+    // invite a member: edits templates, no application settings
+    const inv = await ada.post(`/apps/${app.id}/invitations`, { email: 'bob@example.com' })
+    assert.equal(inv.data.role, 'member')
     assert.equal(inv.status, 200)
     assert.match(svc.service.mailer.outbox.findLast(m => m.to === 'bob@example.com').subject, /invited you to Acme Corp/)
     const bob = client(svc)
     await bob.login('bob@example.com')
     const bs = (await bob.get('/auth/session')).data
     assert.equal(bs.activeApp.slug, 'acme-corp')
-    assert.equal(bs.activeApp.role, 'viewer')
+    assert.equal(bs.activeApp.role, 'member')
+    assert.equal(bs.user.owner, false)
     const tpl = (await bob.get('/api/template?id=orders/order-confirmation')).data
     assert.equal((await bob.post('/api/preview', { ...tpl, lang: 'en', mode: 'preview' })).status, 200)
-    assert.equal((await bob.put('/api/template', { ...tpl, mjml: `${tpl.mjml}\n` })).status, 403)
+    assert.equal((await bob.put('/api/template', { ...tpl, mjml: tpl.mjml.replace('layout:', '# edited\nlayout:') })).status, 200)
     assert.equal((await bob.get(`/apps/${app.id}/keys`)).status, 403)
+    assert.equal((await bob.patch(`/apps/${app.id}`, { name: 'Mine' })).status, 403)
     assert.equal((await bob.get(`/apps/${blank.id}`)).status, 404) // not a member
-
-    // promote to editor → can write
     const members = (await ada.get(`/apps/${app.id}/members`)).data.members
     const bobId = members.find(m => m.email === 'bob@example.com').id
-    assert.equal((await ada.patch(`/apps/${app.id}/members/${bobId}`, { role: 'editor' })).status, 200)
-    assert.equal((await bob.put('/api/template', { ...tpl, mjml: tpl.mjml.replace('layout:', '# edited\nlayout:') })).status, 200)
-    // the last owner cannot leave
     const adaId = members.find(m => m.email === 'ada@example.com').id
-    assert.equal((await ada.del(`/apps/${app.id}/members/${adaId}`)).status, 409)
-    // an editor cannot grant roles
-    assert.equal((await bob.patch(`/apps/${app.id}/members/${adaId}`, { role: 'viewer' })).status, 403)
+    // a member cannot change roles
+    assert.equal((await bob.patch(`/apps/${app.id}/members/${adaId}`, { role: 'member' })).status, 403)
+
+    // promote to admin → application settings
+    assert.equal((await ada.patch(`/apps/${app.id}/members/${bobId}`, { role: 'owner' })).status, 400)
+    assert.equal((await ada.patch(`/apps/${app.id}/members/${bobId}`, { role: 'admin' })).status, 200)
+    assert.equal((await bob.get(`/apps/${app.id}/keys`)).status, 200)
+    // and back; members leave on their own
+    assert.equal((await bob.patch(`/apps/${app.id}/members/${bobId}`, { role: 'member' })).status, 200)
+    assert.equal((await bob.get(`/apps/${app.id}/keys`)).status, 403)
+    assert.equal((await bob.del(`/apps/${app.id}/members/${adaId}`)).status, 403)
+    assert.equal((await bob.del(`/apps/${app.id}/members/${bobId}`)).status, 200)
+    assert.equal((await bob.get(`/apps/${app.id}`)).status, 404)
+  })
+
+  test(`service (${driver}): the instance owner administers every application; app-creation policy; ownership transfer`, async () => {
+    const ada = client(svc)
+    await ada.login('ada@example.com')
+    const own = client(svc)
+    await own.login('owner@example.com')
+    const theirs = (await ada.post('/apps', { name: 'Ada Labs' })).data
+    let s = (await own.get('/auth/session')).data
+    assert.equal(s.user.owner, true)
+    assert.equal(s.canCreateApps, true)
+    // every application, as an admin, without a membership
+    assert.ok(s.apps.length >= 1 && s.apps.every(a => a.role === 'admin'))
+    assert.equal((await own.get(`/apps/${theirs.id}/keys`)).status, 200)
+    assert.equal((await own.post(`/apps/${theirs.id}/activate`)).status, 200)
+    assert.deepEqual((await own.get('/api/templates')).data.map(t => t.id), ['general/welcome'])
+    assert.ok(!(await own.get(`/apps/${theirs.id}/members`)).data.members.some(m => m.email === 'owner@example.com'))
+
+    // instance settings: owner only
+    assert.equal((await ada.get('/instance')).status, 403)
+    assert.equal((await ada.patch('/instance', { appCreation: 'anyone' })).status, 403)
+    assert.equal((await own.patch('/instance', { appCreation: 'everyone' })).status, 400)
+    const inst = (await own.patch('/instance', { appCreation: 'owner' })).data
+    assert.equal(inst.appCreation, 'owner')
+    assert.equal(inst.owner.email, 'owner@example.com')
+    assert.equal(inst.apps.find(a => a.id === theirs.id).members, 1)
+    // owner-only creation: others neither create nor delete applications
+    assert.equal((await ada.get('/auth/session')).data.canCreateApps, false)
+    assert.match((await ada.post('/apps', { name: 'Nope' })).data.error, /Only the owner/)
+    assert.equal((await ada.del(`/apps/${theirs.id}`, { confirm: theirs.slug })).status, 403)
+    const made = (await own.post('/apps', { name: 'Owned' })).data
+    assert.equal(made.role, 'admin')
+    assert.equal((await own.del(`/apps/${made.id}`, { confirm: made.slug })).status, 200)
+    // self-service again: admins delete their applications
+    await own.patch('/instance', { appCreation: 'anyone' })
+    const temp = (await ada.post('/apps', { name: 'Temp' })).data
+    assert.equal((await ada.del(`/apps/${temp.id}`, { confirm: temp.slug })).status, 200)
+
+    // ownership transfer: to an existing account only
+    assert.equal((await own.post('/instance/owner', { email: 'nobody@example.com' })).status, 404)
+    assert.equal((await own.post('/instance/owner', { email: 'owner@example.com' })).status, 409)
+    assert.equal((await ada.post('/instance/owner', { email: 'ada@example.com' })).status, 403)
+    assert.equal((await own.post('/instance/owner', { email: 'Ada@Example.com' })).data.owner.email, 'ada@example.com')
+    assert.equal((await own.get('/instance')).status, 403)
+    assert.equal((await own.get(`/apps/${theirs.id}/keys`)).status, 404) // no membership there
+    s = (await ada.get('/auth/session')).data
+    assert.equal(s.user.owner, true)
+    assert.equal((await ada.post('/instance/owner', { email: 'owner@example.com' })).status, 200)
+    assert.equal((await svc.service.repo.owner()).email, 'owner@example.com')
+    assert.equal((await ada.get('/instance')).status, 403)
   })
 
   test(`service (${driver}): send API — hosted template (with its PDF attachment), raw HTML, idempotency and retries`, { timeout: 120000 }, async () => {
@@ -364,13 +426,15 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal(sent.status, 202, JSON.stringify(sent.data))
     assert.equal(sent.data.version.number, 1)
     assert.equal((await api(`/v1/messages/${sent.data.id}`)).data.version.rev, list.versions[1].rev)
-    // viewers list and read versions but cannot save them
-    await dave.post(`/apps/${app.id}/invitations`, { email: 'erin@example.com', role: 'viewer' })
+    // members list and read versions; non-members get no application
+    await dave.post(`/apps/${app.id}/invitations`, { email: 'erin@example.com', role: 'member' })
     const erin = client(svc)
     await erin.login('erin@example.com')
     await erin.post(`/apps/${app.id}/activate`)
     assert.equal((await erin.get('/api/versions?id=general/welcome')).data.versions.length, 2)
-    assert.equal((await erin.post('/api/versions', { id: 'general/welcome' })).status, 403)
+    const frank = client(svc)
+    await frank.login('frank@example.com')
+    assert.equal((await frank.get('/api/versions?id=general/welcome')).status, 409)
     // shareable preview URL of the app's template (members only)
     const pv = await erin.get('/preview/general/welcome?lang=en&version=v1')
     assert.equal(pv.status, 200)
@@ -583,7 +647,11 @@ test('service: `owner` in the configuration skips setup; an existing database is
   }
   old.prepare("INSERT INTO users (id, email, name, created_at) VALUES ('u1', 'ada@example.com', 'Ada', 1)").run()
   old.prepare("INSERT INTO orgs (id, slug, name, created_at) VALUES ('o1', 'acme', 'Acme', 1)").run()
+  old.prepare("INSERT INTO users (id, email, name, created_at) VALUES ('u2', 'bob@example.com', 'Bob', 1)").run()
   old.prepare("INSERT INTO memberships (org_id, user_id, role, created_at) VALUES ('o1', 'u1', 'owner', 1)").run()
+  old.prepare("INSERT INTO memberships (org_id, user_id, role, created_at) VALUES ('o1', 'u2', 'viewer', 1)").run()
+  old.prepare("INSERT INTO invitations (id, org_id, email, role, invited_by, created_at) VALUES ('i1', 'o1', 'cy@example.com', 'editor', 'u1', 1)").run()
+  old.prepare("INSERT INTO invitations (id, org_id, email, role, invited_by, created_at) VALUES ('i2', 'o1', 'di@example.com', 'admin', 'u1', 1)").run()
   old.close()
 
   const config = loadServiceConfig({ cwd: dataDir, env: { TEMPLAITOR_OWNER: 'Ada@Example.com' }, overrides: { secret: SECRET, dataDir } })
@@ -592,10 +660,34 @@ test('service: `owner` in the configuration skips setup; an existing database is
     assert.equal(service.setupToken, null)
     assert.equal((await service.repo.owner()).id, 'u1', 'the existing user with that email becomes the owner')
     const apps = await service.repo.appsOfUser('u1')
-    assert.deepEqual(apps.map(a => [a.slug, a.role]), [['acme', 'owner']])
+    assert.deepEqual(apps.map(a => [a.slug, a.role]), [['acme', 'admin']])
+    // roles: owner, admin → admin; editor, viewer → member
+    assert.deepEqual((await service.repo.members('o1')).map(m => [m.email, m.role]), [['ada@example.com', 'admin'], ['bob@example.com', 'member']])
+    assert.deepEqual((await service.repo.invitations('o1')).map(i => [i.email, i.role]), [['cy@example.com', 'member'], ['di@example.com', 'admin']])
+    assert.deepEqual((await service.repo.appsOfUser('u2')).map(a => a.role), ['member'])
     // foreign keys follow the renamed table: deleting the application removes its memberships
     await service.repo.deleteApp('o1')
     assert.equal(await service.repo.membership('o1', 'u1'), null)
+  } finally {
+    await service.close()
+  }
+})
+
+test('service: `templaitor owner --email` hands the ownership over from the server', async () => {
+  const { setOwner } = await import('../src/service/serve.js')
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-svc-owner-'))
+  const env = { TEMPLAITOR_SECRET: SECRET, TEMPLAITOR_DATA_DIR: dataDir }
+  let service = await createService(loadServiceConfig({ cwd: dataDir, env }), { log: null })
+  assert.ok(service.setupToken, 'no owner yet: setup mode')
+  await service.close()
+  // claims an instance in setup mode, then recovers it for someone else
+  assert.deepEqual(await setOwner({ cwd: dataDir, env, email: 'Root@Example.com' }), { email: 'root@example.com', previous: null })
+  assert.deepEqual(await setOwner({ cwd: dataDir, env, email: 'ops@example.com' }), { email: 'ops@example.com', previous: 'root@example.com' })
+  await assert.rejects(setOwner({ cwd: dataDir, env, email: 'not an email' }), /Usage/)
+  service = await createService(loadServiceConfig({ cwd: dataDir, env }), { log: null })
+  try {
+    assert.equal(service.setupToken, null)
+    assert.equal((await service.repo.owner()).email, 'ops@example.com')
   } finally {
     await service.close()
   }
@@ -649,7 +741,7 @@ test('service: project mode serves one deployed project (read-only, env API keys
     await ops.login('ops@example.com')
     const session = (await ops.get('/auth/session')).data
     assert.equal(session.activeApp.slug, 'project')
-    assert.equal(session.activeApp.role, 'owner')
+    assert.equal(session.activeApp.role, 'admin')
     assert.equal(session.activeApp.readOnly, true)
     const tpl = (await ops.get('/api/template?id=customers/email-verification')).data
     assert.equal((await ops.put('/api/template', tpl)).status, 403)
