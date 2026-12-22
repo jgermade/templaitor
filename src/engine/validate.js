@@ -1,10 +1,10 @@
 // PDF validation: which validator checks a PDF.
 //
-//   a11y-pdf  native binary, PDF/UA-1 only (rules of the veraPDF profile, parity with PAC) — see a11y-pdf.js
+//   a11y-pdf  native binary, PDF/UA-1 (rules of the veraPDF profile, parity with PAC) and, since 0.3.0, PDF/UA-2 — see a11y-pdf.js
 //   verapdf   the reference validator, PDF/UA and PDF/A (binary or Docker) — see verapdf.js
 //
 // Choice: `validator` option › TEMPLAITOR_PDF_VALIDATOR › `pdf.validator` in the config › auto. `auto` takes
-// a11y-pdf for PDF/UA-1 when it is installed, otherwise veraPDF (the only one for other profiles).
+// a11y-pdf for PDF/UA when it is installed, otherwise veraPDF (the only one for PDF/A).
 // Both return the same summary:
 //   { validator, profile, compliant, passedRules, failedRules, failedChecks, rules: [{ id, clause, test, checks,
 //     description, hint }], review? (a11y-pdf: needs-review results, which do not fail) }
@@ -19,7 +19,7 @@ export function listValidators() {
   const a = a11yPdfRunner()
   const v = verapdfRunner()
   return [
-    { id: 'a11y-pdf', label: a ? a.label : 'a11y-pdf', available: !!a, profiles: ['ua1'],
+    { id: 'a11y-pdf', label: a ? a.label : 'a11y-pdf', available: !!a, profiles: a?.standards ? ['ua1', 'ua2'] : ['ua1'],
       install: 'cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli (or TEMPLAITOR_A11Y_PDF=/path/to/a11y-pdf)' },
     { id: 'verapdf', label: v ? v.label : 'veraPDF', available: !!v, profiles: ['ua1', 'ua2', '1a', '1b', '2a', '2b', '2u', '3a', '3b', '3u', '4'],
       install: 'https://verapdf.org/software/ or Docker (make verapdf)' },
@@ -47,7 +47,7 @@ export function resolveValidator(choice, flavour = 'ua1') {
 }
 
 /**
- * Validates a PDF (Buffer) against PDF/UA-1 (`flavour: 'ua1'`) or another profile (veraPDF: '2b', 'ua2'…).
+ * Validates a PDF (Buffer) against PDF/UA-1 (`flavour: 'ua1'`) or another profile ('ua2'; with veraPDF, '2b', '3a'…).
  * `validator`: 'auto' (default) · 'a11y-pdf' · 'verapdf'.
  */
 export async function validatePdf(pdf, { flavour = 'ua1', validator } = {}) {
@@ -55,9 +55,9 @@ export async function validatePdf(pdf, { flavour = 'ua1', validator } = {}) {
   if (!id) {
     const err = new Error(flavour === 'ua1'
       ? 'No PDF validator is available: install a11y-pdf (cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli) or veraPDF (https://verapdf.org/software/, or Docker: make verapdf)'
-      : `The "${flavour}" profile is checked by veraPDF only, which is not available: https://verapdf.org/software/ or Docker (make verapdf)`)
+      : `No available PDF validator checks the "${flavour}" profile: install veraPDF (https://verapdf.org/software/, or Docker: make verapdf)${flavour === 'ua2' ? ' or a11y-pdf 0.3.0 or later' : ''}`)
     err.status = 501
     throw err
   }
-  return id === 'a11y-pdf' ? validateWithA11yPdf(pdf, { hints: HINTS }) : validateWithVerapdf(pdf, { flavour })
+  return id === 'a11y-pdf' ? validateWithA11yPdf(pdf, { flavour, hints: HINTS }) : validateWithVerapdf(pdf, { flavour })
 }

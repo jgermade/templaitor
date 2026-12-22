@@ -280,6 +280,28 @@ test('PDF: page options and print HTML shared by every engine', async () => {
   assert.doesNotMatch(r.html, /aria-roledescription="email"/)
 })
 
+test('PDF: PDF/A, forms and attachments reach the compiled files and the warnings', async (t) => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-'))
+  t.after(() => fs.rmSync(outDir, { recursive: true, force: true }))
+  const dir = path.join(outDir, 'project')
+  fs.cpSync(DEMO, dir, { recursive: true })
+  const file = path.join(dir, 'templates/documents/invoice/invoice.mjml')
+  const before = fs.readFileSync(file, 'utf8')
+  const after = before.replace(/^pdf:\r?\n/m, 'pdf:\n  pdfa: 3b\n  fillable: true\n  attachments: [{ file: missing.xml, description: The invoice as data }]\n')
+  assert.notEqual(after, before)
+  fs.writeFileSync(file, after)
+  const project = loadProject(dir, { outDir: path.join(outDir, 'dist') })
+  const r = await previewDraft(project, { ...readTemplate(project, 'documents/invoice'), langKey: 'es' })
+  assert.match(r.html, /<link rel="attachment" href="\/static\/missing\.xml" title="The invoice as data">/)
+  assert.ok(r.warnings.some(w => /Attached file not found .*missing\.xml/.test(w)), r.warnings.join('\n'))
+  const { files } = await compileProject(project, { target: 'documents/invoice', log: null })
+  const options = JSON.parse(fs.readFileSync(files.find(f => f.endsWith('.pdf.json')), 'utf8'))
+  assert.equal(options.recommended, 'a11y-pdf')
+  assert.equal(options.pdfa, '3b')
+  assert.deepEqual(Object.keys(options.engines), ['a11y-pdf'])
+  assert.ok(options.engines['a11y-pdf'].args.join(' ').endsWith('--pdf-a 3b --fillable-forms'))
+})
+
 test('PDF: the margin boxes take the font family most used in the body, if it is only family names', () => {
   const style = (f) => `<div style="font-family:${f};font-size:13px">x</div>`
   const page = (body, head = '') => `<html><head>${head}</head><body>${body}</body></html>`
