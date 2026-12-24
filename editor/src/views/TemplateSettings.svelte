@@ -1,6 +1,7 @@
 <script>
   import Icon from '../components/Icon.svelte'
   import Choice from '../components/Choice.svelte'
+  import Checkbox from '../components/Checkbox.svelte'
   import { store } from '../stores/editor.svelte.js'
   import { api } from '../lib/api.js'
   import { confirmDialog, promptDialog } from '../lib/dialogs.svelte.js'
@@ -8,6 +9,9 @@
 
   const comp = $derived(store.isComponent ? store.components.find(c => c.id === store.doc.id) : null)
   const lay = $derived(store.isLayout ? store.layouts.find(l => l.id === store.doc.id) : null)
+  // PDF/A levels (pdf.pdfa); 3a, 3b and 3u allow attachments
+  const PDFA_LEVELS = ['2a', '2b', '2u', '3a', '3b', '3u']
+  const pdfaLevel = $derived(String(store.pdfSettings.pdfa || '').toLowerCase().replace(/^pdf\/?a-?/, ''))
   const pdfTemplates = $derived(store.templates.filter(t => t.format === 'pdf'))
 
   async function remove() {
@@ -76,6 +80,19 @@ Templates use it with <code>layout: {lay.id}</code> in their frontmatter; their 
           <label class="field full"><span>Footer</span>
             <input value={store.pdfSettings.footer ?? ''} placeholder="{'{page} / {pages}'}" oninput={(e) => store.setFrontmatter(['pdf', 'footer'], e.currentTarget.value)} />
           </label>
+          <label class="field"><span>Archiving (PDF/A)</span>
+            <select value={pdfaLevel} onchange={(e) => store.setFrontmatter(['pdf', 'pdfa'], e.currentTarget.value)}>
+              <option value="">No</option>
+              {#if pdfaLevel && !PDFA_LEVELS.includes(pdfaLevel)}<option value={pdfaLevel}>{pdfaLevel} (unknown)</option>{/if}
+              {#each PDFA_LEVELS as l}<option value={l}>PDF/A-{l}</option>{/each}
+            </select>
+          </label>
+          <div class="field"><span>Forms</span>
+            <Checkbox checked={store.pdfSettings.fillable === true} onchange={(e) => store.setFrontmatter(['pdf', 'fillable'], e.currentTarget.checked || null)}>Fillable fields</Checkbox>
+          </div>
+          {#if pdfaLevel || store.pdfSettings.fillable === true}
+            <p class="full muted tip">Only the a11y-pdf engine writes PDF/A and fillable forms.</p>
+          {/if}
           <p class="full muted tip">Variables: <code>{'{page}'}</code> <code>{'{pages}'}</code> <code>{'{title}'}</code>. The layout width must fit the page (A4 with 15 mm margins: 680px).</p>
         </div>
       {/if}

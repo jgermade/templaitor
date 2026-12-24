@@ -344,11 +344,28 @@ pdf:
   margin: 15mm                    # or { top, right, bottom, left }
   header: ""                      # {page} {pages} {title}
   footer: "{page} / {pages}"
+  pdfa: 3b                        # optional: PDF/A (archiving) too: 2a · 2b · 2u · 3a · 3b · 3u
+  fillable: true                  # optional: form fields can be filled in
+  attachments:                    # optional: files embedded in the PDF, from the `static` directory
+    - { file: data.csv, description: The figures of the table }
 ---
 ```
 
+Not every engine writes the last three. With `auto`, templaitor takes the first installed engine that writes all
+the document asks for; an engine chosen by name that cannot is an error, so nothing is lost in silence:
+
+| | WeasyPrint | Prince | a11y-pdf (≥ 0.3.0) | Chromium |
+|---|---|---|---|---|
+| `attachments` | ✓ | ✕ | ✓ | ✕ |
+| `pdfa` | ✕ | ✕ | ✓ | ✕ |
+| `fillable` | ✕ | ✕ | ✓ | ✕ |
+
+(What templaitor supports with each engine, always together with PDF/UA-1.) `pdfa` is written as well as PDF/UA-1;
+a document that cannot be PDF/A is an error with the reasons, and only the `3` levels allow attachments. Without
+`fillable`, form fields are drawn with their values. An attached file that does not exist is a warning.
+
 - `templaitor compile` writes `<name>.<locale>.html` (Jinja2 — or Django — + `@page` paged-media CSS) and
-  `<name>.<locale>.pdf.json` (engine, page and per-engine options) so the backend can render the PDF with
+  `<name>.<locale>.pdf.json` (engine, page and per-engine options, for the engines that can write the document) so the backend can render the PDF with
   its data at runtime. `compile --pdf` adds `<name>.<locale>.sample.pdf` with the demo data and
   `compile --validate` also validates them (a11y-pdf or veraPDF, see *Validation*).
 - `templaitor pdf group/name [--lang es] [--data data.json5] [-o out.pdf] [--engine weasyprint] [--validate]`
@@ -368,7 +385,7 @@ in the template frontmatter (`auto` = the first installed one, in this order):
 |---|---|---|---|
 | **WeasyPrint** (recommended) | ✓ compliant (106 rules ✓, 0 ✕) | Free (BSD) | `pip install weasyprint` (≥ 58) |
 | **Prince** | produces PDF/UA-1 (`--pdf-profile=PDF/UA-1`); not tested here | Commercial | princexml.com |
-| **a11y-pdf** | ✓ compliant (106 rules ✓, 0 ✕) | Free (MIT) | `cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli` (≥ 0.1.0), or `TEMPLAITOR_A11Y_PDF=/path/to/a11y-pdf` |
+| **a11y-pdf** | ✓ compliant (106 rules ✓, 0 ✕) | Free (MIT) | `cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli` (≥ 0.1.0; PDF/A, forms and attachments: ≥ 0.3.0), or `TEMPLAITOR_A11Y_PDF=/path/to/a11y-pdf` |
 | **Chromium** (Playwright) | ✕ not compliant (4 rules: XMP metadata, untagged content, links) | Free | `npm i -D playwright && npx playwright install chromium` |
 
 Results of validating the demo invoice with veraPDF 1.30 (PDF/UA-1 profile). **Since meeting the
@@ -383,7 +400,7 @@ For those, templaitor downloads the web-font style sheets the document links (`<
 `@import`, as `<mj-font>` writes them) from the hosts in `pdf.fontHosts` (Google Fonts by default:
 `fonts.googleapis.com` and `fonts.gstatic.com`) and embeds them, fonts included as `data:` URLs, before
 rendering. Only https, only those exact hosts, no redirects, with size and time limits; downloads are kept in
-memory. Google Fonts serves TrueType to templaitor (a11y-pdf reads TrueType and OpenType, not WOFF/WOFF2).
+memory. Google Fonts serves TrueType to templaitor (a11y-pdf reads WOFF and WOFF2 too since 0.1.1).
 What cannot be downloaded is reported as a render warning and the engine falls back (a11y-pdf: its bundled
 Noto fonts). `pdf.fontHosts: none` turns it off. Behind an HTTP proxy, run Node with `NODE_USE_ENV_PROXY=1`.
 
@@ -393,12 +410,12 @@ Two validators, with the same report (failing rules with their ISO 14289-1 claus
 
 | Validator | Checks | Runs as | Install |
 |---|---|---|---|
-| **[a11y-pdf](https://github.com/jgermade/a11y-pdf)** | PDF/UA-1: the rules of the veraPDF profile plus two that PAC checks; results agree with PAC | one native binary | `cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli` (or `TEMPLAITOR_A11Y_PDF=/path`) |
+| **[a11y-pdf](https://github.com/jgermade/a11y-pdf)** | PDF/UA-1: the rules of the veraPDF profile plus two that PAC checks; results agree with PAC. Since 0.3.0, PDF/UA-2 (`--flavour ua2`) | one native binary | `cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli` (or `TEMPLAITOR_A11Y_PDF=/path`) |
 | **[veraPDF](https://verapdf.org)** | PDF/UA-1, PDF/UA-2 and PDF/A (`--flavour 2b`…) | Java, or Docker with the official image | `verapdf` in the PATH (or `TEMPLAITOR_VERAPDF=/path`), or `make verapdf` (Docker) |
 
 Choose with `pdf.validator: auto | a11y-pdf | verapdf` in `templaitor.config.yml`, `--validator` in the CLI,
-or `TEMPLAITOR_PDF_VALIDATOR`. `auto` uses a11y-pdf for PDF/UA-1 when it is installed (no Java or Docker),
-otherwise veraPDF; other profiles always use veraPDF. a11y-pdf's *needs-review* results (human judgment,
+or `TEMPLAITOR_PDF_VALIDATOR`. `auto` uses a11y-pdf for PDF/UA when it is installed (no Java or Docker),
+otherwise veraPDF; PDF/A profiles always use veraPDF. a11y-pdf's *needs-review* results (human judgment,
 such as the quality of alternative text) are listed apart and do not fail the validation. The demo invoice
 rendered with WeasyPrint passes with both; with Chromium both report it as not PDF/UA-1.
 `make pdf-tools` checks engines and validators.
