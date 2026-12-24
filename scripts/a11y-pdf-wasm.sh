@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # a11y-pdf 0.3.0, with variable fonts drawn at their weight (Google Fonts sends them to browsers)
-REF=2d5af6f82f8cf004a10fad48528e965198f0b5df
+REF=6eb8cf8ebdd6388c8be26c3947872ada4869ce81
 OUT="$PWD/vendor/a11y-pdf"
 
 if [ -n "${A11Y_PDF_DIR:-}" ]; then
