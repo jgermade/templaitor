@@ -21,8 +21,13 @@
 #   --domain <host>     helm: public domain (asked on install when not given): sets config.baseUrl to
 #                       https://<host> and an ingress with TLS for it
 #   --ingress-class <c> helm: ingress class (default: the cluster's default class)
-#   --cluster-issuer <i> helm: cert-manager ClusterIssuer for the certificate (default: none; provide the
-#                       TLS secret templaitor-tls yourself)
+#   Certificate of the ingress (helm; one of them, default: what the cluster already has, looked for with kubectl):
+#   --tls-issuer <i>    from this cert-manager ClusterIssuer (also --cluster-issuer)
+#   --tls-secret <s>    from this TLS secret of the namespace
+#   --tls-certresolver <r>  from this Traefik ACME certificate resolver
+#   --letsencrypt       from Let's Encrypt: installs cert-manager when missing and creates a ClusterIssuer
+#   --acme-email <e>    with --letsencrypt: email of the ACME account (optional)
+#   --no-tls            none: TLS is terminated in front of the cluster
 #   --purge             uninstall: also delete data (docker volume / helm PVC and secret)
 #   -y, --yes           do not ask for confirmation
 #   -h, --help          this help
@@ -49,7 +54,17 @@ NAMESPACE="${TEMPLAITOR_NAMESPACE:-templaitor}"
 VALUES=""
 DOMAIN="${TEMPLAITOR_DOMAIN:-}"
 INGRESS_CLASS="${TEMPLAITOR_INGRESS_CLASS:-}"
-ISSUER="${TEMPLAITOR_CLUSTER_ISSUER:-}"
+# How the ingress gets its certificate: issuer (cert-manager), secret, certresolver (Traefik ACME),
+# traefikdefault (only detected: the default certificate of Traefik), letsencrypt (becomes issuer), values
+# (the --values file says it) or none. TLS_VALUE names the issuer, secret or resolver.
+TLS_MODE=""
+TLS_VALUE=""
+ACME_EMAIL=""
+CERT_MANAGER_CHART="oci://quay.io/jetstack/charts/cert-manager"
+CERT_MANAGER_VERSION="v1.21.3"
+LETSENCRYPT_ISSUER="letsencrypt-prod"
+TLS_FLAGS="--letsencrypt, --tls-issuer, --tls-secret, --tls-certresolver or --no-tls"
+HOST="" # host name of $DOMAIN, checked
 PURGE=0
 YES=0
 TMP=""
@@ -333,10 +348,7 @@ hm_run() { # hm_run install|upgrade [extra]
   verb="$1"; shift
   set -- "$verb" "$NAME" "$CHART" -n "$NAMESPACE" --wait --timeout 5m "$@"
   [ -n "$VERSION" ] && set -- "$@" --version "$(strip_v "$VERSION")"
-  if [ -n "$DOMAIN" ]; then
-    [ -f "${TMP:-/nonexistent}/domain-values.yaml" ] || hm_domain_values
-    set -- "$@" --values "$TMP/domain-values.yaml"
-  fi
+  [ -n "$DOMAIN" ] && set -- "$@" --values "$TMP/domain-values.yaml"
   [ -n "$VALUES" ] && set -- "$@" --values "$VALUES"
   helm "$@"
 }
@@ -359,47 +371,279 @@ hm_ask_domain() { # hm_ask_domain [current URL]
   fi
   DOMAIN="$(ask "Domain []:" "")"
   [ -n "$DOMAIN" ] || return 0
-  [ -n "$INGRESS_CLASS" ] || INGRESS_CLASS="$(ask "Ingress class (empty: the cluster's default) []:" "")"
-  [ -n "$ISSUER" ] || ISSUER="$(ask "cert-manager ClusterIssuer for the certificate (empty: none, you create the secret templaitor-tls) []:" "")"
+  [ -n "$INGRESS_CLASS" ] || {
+    found="$(hm_detect_class)"
+    INGRESS_CLASS="$(ask "Ingress class (empty: the cluster's default) [$found]:" "$found")"
+  }
 }
 
-# Writes the values for $DOMAIN (base URL, ingress, TLS) to $TMP/domain-values.yaml.
-hm_domain_values() {
-  host="$(hm_host "$DOMAIN")"
-  case "$host" in
-    *.*) ;;
-    *) die "Not a domain: $DOMAIN (e.g. templaitor.example.com)" ;;
-  esac
-  printf '%s' "$host" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' \
+# Checks $DOMAIN and leaves its host name in $HOST.
+hm_check_domain() {
+  HOST="$(hm_host "$DOMAIN")"
+  printf '%s' "$HOST" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' \
     || die "Not a domain: $DOMAIN (e.g. templaitor.example.com)"
+}
+
+# ── helm: the certificate of the ingress ──
+# Without one the controller serves its own self-signed certificate ("TRAEFIK DEFAULT CERT"), which browsers
+# and TLS-inspecting proxies reject. These look for what the cluster already has; they print nothing when
+# there is nothing (or no permission to look) and never fail.
+kc() { kubectl "$@" 2>/dev/null || true; }
+
+# The default IngressClass, else the only one.
+hm_detect_class() {
+  command -v kubectl >/dev/null 2>&1 || return 0
+  kc get ingressclass -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.annotations.ingressclass\.kubernetes\.io/is-default-class}{"\n"}{end}' \
+    | awk 'NF { n++; only = $1 } $2 == "true" && def == "" { def = $1 } END { if (def != "") print def; else if (n == 1) print only }'
+}
+
+# Traefik's own certificates only serve ingresses of a Traefik class (an unknown one gets the benefit of the doubt).
+hm_is_traefik() {
+  [ -n "$INGRESS_CLASS" ] || return 0
+  case "$(kc get ingressclass "$INGRESS_CLASS" -o jsonpath='{.spec.controller}')" in ""|*traefik*) return 0 ;; *) return 1 ;; esac
+}
+
+# hm_secret_covers <namespace> <name>: the secret has a current certificate for $HOST (exact, or a wildcard one
+# level up). The names are read from `openssl x509 -text`: LibreSSL (macOS) has no `-ext`.
+hm_secret_covers() {
+  crt="$(kc get secret -n "$1" "$2" -o jsonpath='{.data.tls\.crt}' | openssl base64 -d -A 2>/dev/null || true)"
+  [ -n "$crt" ] || return 1
+  printf '%s\n' "$crt" | openssl x509 -noout -checkend 0 >/dev/null 2>&1 || return 1
+  printf '%s\n' "$crt" | openssl x509 -noout -text 2>/dev/null | grep -o 'DNS:[^,[:space:]]*' \
+    | sed 's/^DNS://' | tr 'A-Z' 'a-z' | grep -Fxq -e "$HOST" -e "*.${HOST#*.}"
+}
+
+# The ClusterIssuer that issued templaitor-tls for a previous install. That secret outlives the release, but
+# only the ingress annotation keeps it renewed: it must not be taken for a certificate managed elsewhere.
+hm_detect_previous_issuer() {
+  issuer="$(kc get secret -n "$NAMESPACE" templaitor-tls -o jsonpath='{.metadata.annotations.cert-manager\.io/issuer-kind}{" "}{.metadata.annotations.cert-manager\.io/issuer-name}')"
+  case "$issuer" in "ClusterIssuer "?*) issuer="${issuer#* }" ;; *) return 0 ;; esac
+  [ -z "$(kc get clusterissuers.cert-manager.io "$issuer" -o name)" ] || printf '%s' "$issuer"
+}
+
+# A TLS secret of $NAMESPACE that covers $HOST (an ingress only uses secrets of its own namespace).
+hm_detect_secret() {
+  for name in $(kc get secrets -n "$NAMESPACE" --field-selector type=kubernetes.io/tls -o jsonpath='{.items[*].metadata.name}'); do
+    if hm_secret_covers "$NAMESPACE" "$name"; then printf '%s' "$name"; return 0; fi
+  done
+}
+
+# One in another namespace, as <namespace>/<name>: of no use to the ingress, but worth telling.
+hm_detect_foreign_secret() {
+  kc get secrets -A --field-selector type=kubernetes.io/tls -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' \
+    | while read -r ns name; do
+        if [ -n "$name" ] && [ "$ns" != "$NAMESPACE" ] && hm_secret_covers "$ns" "$name"; then printf '%s/%s' "$ns" "$name"; break; fi
+      done
+}
+
+# The secret of Traefik's default TLSStore, as <namespace>/<name>, when it covers $HOST: Traefik serves it for
+# every TLS router without a certificate of its own.
+hm_detect_traefik_default() {
+  for crd in tlsstores.traefik.io tlsstores.traefik.containo.us; do
+    kc get "$crd" -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.spec.defaultCertificate.secretName}{"\n"}{end}' \
+      | while read -r ns store name; do
+          if [ "$store" = default ] && [ -n "$name" ] && hm_secret_covers "$ns" "$name"; then printf '%s/%s\n' "$ns" "$name"; break; fi
+        done
+  done | head -n 1
+}
+
+# From a list of names, one per line: the first with "prod", else the first that is not for staging, else the
+# only one.
+hm_pick() {
+  awk 'NF && !seen[$1]++ { n++; only = $1; l = tolower($1); if (l !~ /staging/) { if (l ~ /prod/ && prod == "") prod = $1; if (first == "") first = $1 } }
+    END { if (prod != "") print prod; else if (first != "") print first; else if (n == 1) print only }'
+}
+
+hm_detect_issuer() {
+  kc get clusterissuers.cert-manager.io -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | hm_pick
+}
+
+# An ACME resolver in the arguments of Traefik, a Deployment or a DaemonSet (its Helm values and the
+# HelmChartConfig of k3s end up there too).
+hm_detect_resolver() {
+  for kind in deployments daemonsets; do
+    kc get "$kind" -A -o jsonpath='{range .items[*].spec.template.spec.containers[*]}{.args}{"\n"}{end}'
+  done | tr ',' '\n' | sed -n 's/.*--certificates[Rr]esolvers\.\([A-Za-z0-9_-]*\)\.acme.*/\1/p' | hm_pick
+}
+
+hm_check_tls_name() {
+  printf '%s' "$TLS_VALUE" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$' || die "Invalid name for the certificate source: $TLS_VALUE"
+}
+
+# Decides where the certificate comes from, unless an option or the --values file says it.
+hm_choose_tls() {
+  if [ -z "$TLS_MODE" ] && [ -n "$VALUES" ] && grep -Eq '^[[:space:]]+tls:' "$VALUES" 2>/dev/null; then TLS_MODE=values; fi
+  [ -z "$TLS_MODE" ] || return 0
+  info "Looking for a certificate for $HOST in the cluster"
+  what=""
+  if ! command -v kubectl >/dev/null 2>&1; then
+    warn "kubectl was not found: the certificates of the cluster cannot be looked up"
+  else
+    command -v openssl >/dev/null 2>&1 || warn "openssl was not found: existing certificates cannot be checked"
+    if found="$(hm_detect_previous_issuer)" && [ -n "$found" ]; then
+      mode=issuer; what="the cert-manager ClusterIssuer $found (it issued the current certificate)"
+    elif found="$(hm_detect_secret)" && [ -n "$found" ]; then
+      mode=secret; what="the TLS secret $found"
+    elif hm_is_traefik && found="$(hm_detect_traefik_default)" && [ -n "$found" ]; then
+      mode=traefikdefault; what="the default certificate of Traefik (secret $found)"
+    elif found="$(hm_detect_issuer)" && [ -n "$found" ]; then
+      mode=issuer; what="the cert-manager ClusterIssuer $found"
+    elif hm_is_traefik && found="$(hm_detect_resolver)" && [ -n "$found" ]; then
+      mode=certresolver; what="the Traefik certificate resolver $found"
+    fi
+  fi
+  if [ -n "$what" ]; then
+    ok "Found $what"
+    case "$(ask "Use it for $HOST? [Y/n]" y)" in
+      n|N|no|NO) ;;
+      *) TLS_MODE="$mode"; TLS_VALUE="$found"; return 0 ;;
+    esac
+  else
+    warn "No certificate found for $HOST"
+    if command -v kubectl >/dev/null 2>&1 && found="$(hm_detect_foreign_secret)" && [ -n "$found" ]; then
+      say "  The TLS secret $found covers it, but an ingress only uses secrets of its own namespace:"
+      say "  copy it to $NAMESPACE (or issue one there) and use --tls-secret."
+    fi
+  fi
+  if [ "$YES" = 1 ] || ! has_tty; then die "The ingress needs a certificate: use $TLS_FLAGS"; fi
+  say "Where does the certificate for $HOST come from?"
+  say "  1) Let's Encrypt, with cert-manager (installed in the cluster when missing)"
+  say "  2) A cert-manager ClusterIssuer"
+  say "  3) A TLS secret in the namespace $NAMESPACE"
+  say "  4) A Traefik ACME certificate resolver"
+  say "  5) None: TLS is terminated in front of the cluster"
+  case "$(ask "Choose [1]:" 1)" in
+    1) TLS_MODE=letsencrypt; return 0 ;;
+    2) TLS_MODE=issuer; TLS_VALUE="$(ask "ClusterIssuer:" "")" ;;
+    3) TLS_MODE=secret; TLS_VALUE="$(ask "TLS secret [templaitor-tls]:" templaitor-tls)" ;;
+    4) TLS_MODE=certresolver; TLS_VALUE="$(ask "Certificate resolver:" "")" ;;
+    5) TLS_MODE=none; return 0 ;;
+    *) die "Invalid choice" ;;
+  esac
+  hm_check_tls_name
+}
+
+# Installs cert-manager (unless it is there) and a Let's Encrypt ClusterIssuer that answers HTTP-01 challenges
+# through the ingress class. The domain must reach the cluster on port 80 from the Internet.
+hm_letsencrypt() {
+  need kubectl "https://kubernetes.io/docs/tasks/tools/"
+  [ -n "$INGRESS_CLASS" ] || die "Let's Encrypt needs the ingress class: use --ingress-class"
+  if [ -n "$(kc get crd clusterissuers.cert-manager.io -o name)" ]; then
+    ok "cert-manager is already installed"
+  else
+    case "$(ask "Install cert-manager $CERT_MANAGER_VERSION in the cluster (namespace cert-manager)? [Y/n]" y)" in
+      n|N|no|NO) die "No certificate: use $TLS_FLAGS" ;;
+    esac
+    info "Installing cert-manager $CERT_MANAGER_VERSION"
+    helm upgrade --install cert-manager "$CERT_MANAGER_CHART" --version "$CERT_MANAGER_VERSION" \
+      -n cert-manager --create-namespace --set crds.enabled=true --wait --timeout 5m >/dev/null || die "cert-manager could not be installed"
+  fi
+  TLS_MODE=issuer
+  TLS_VALUE="$LETSENCRYPT_ISSUER"
+  if [ -n "$(kc get clusterissuers.cert-manager.io "$LETSENCRYPT_ISSUER" -o name)" ]; then
+    ok "Using the existing ClusterIssuer $LETSENCRYPT_ISSUER"; return 0
+  fi
+  [ -n "$ACME_EMAIL" ] || ACME_EMAIL="$(ask "Email for the Let's Encrypt account (optional) []:" "")"
+  hm_check_email
+  info "Creating the ClusterIssuer $LETSENCRYPT_ISSUER (HTTP-01 through $INGRESS_CLASS)"
   [ -n "$TMP" ] || TMP="$(mktemp -d)"
-  file="$TMP/domain-values.yaml"
   {
-    printf 'config:\n  baseUrl: "https://%s"\n' "$host"
+    printf 'apiVersion: cert-manager.io/v1\nkind: ClusterIssuer\nmetadata:\n  name: %s\n' "$LETSENCRYPT_ISSUER"
+    printf 'spec:\n  acme:\n    server: https://acme-v02.api.letsencrypt.org/directory\n'
+    [ -z "$ACME_EMAIL" ] || printf '    email: "%s"\n' "$ACME_EMAIL"
+    printf '    privateKeySecretRef:\n      name: %s-account\n' "$LETSENCRYPT_ISSUER"
+    printf '    solvers:\n      - http01:\n          ingress:\n            ingressClassName: "%s"\n' "$INGRESS_CLASS"
+  } > "$TMP/issuer.yaml"
+  # right after its install, the webhook of cert-manager may take a moment to answer
+  tries=0
+  until kubectl apply -f "$TMP/issuer.yaml" >/dev/null 2>"$TMP/issuer.log"; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 12 ]; then cat "$TMP/issuer.log" >&2; die "The ClusterIssuer $LETSENCRYPT_ISSUER could not be created"; fi
+    sleep 5
+  done
+  kubectl wait --for=condition=Ready "clusterissuer/$LETSENCRYPT_ISSUER" --timeout=120s >/dev/null 2>&1 \
+    || warn "The ClusterIssuer is not ready yet: kubectl describe clusterissuer $LETSENCRYPT_ISSUER"
+}
+
+hm_check_email() {
+  [ -z "$ACME_EMAIL" ] || printf '%s' "$ACME_EMAIL" | grep -Eq '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' || die "Invalid email: $ACME_EMAIL"
+}
+
+# An annotation of the ingress, when its mode is the chosen one. An upgrade reuses the values of the release:
+# the ones another mode left there ($HM_CURRENT) are removed (null).
+hm_annotation() { # hm_annotation "<modes>" key value
+  case " $1 " in
+    *" $TLS_MODE "*) printf '    %s: "%s"\n' "$2" "$3" ;;
+    *) if printf '%s\n' "$HM_CURRENT" | grep -Fq " $2:"; then printf '    %s: null\n' "$2"; fi ;;
+  esac
+}
+
+# Writes the values for $HOST (base URL, ingress, TLS) to $TMP/domain-values.yaml.
+hm_domain_values() {
+  [ -n "$TMP" ] || TMP="$(mktemp -d)"
+  secret=""
+  case "$TLS_MODE" in issuer) secret=templaitor-tls ;; secret) secret="$TLS_VALUE" ;; esac
+  {
+    printf 'config:\n  baseUrl: "https://%s"\n' "$HOST"
     printf 'ingress:\n  enabled: true\n  className: "%s"\n' "$INGRESS_CLASS"
-    if [ -n "$ISSUER" ]; then printf '  annotations:\n    cert-manager.io/cluster-issuer: "%s"\n' "$ISSUER"
-    else printf '  annotations: {}\n'; fi
-    printf '  hosts:\n    - host: "%s"\n      paths:\n        - path: /\n          pathType: Prefix\n' "$host"
-    printf '  tls:\n    - secretName: templaitor-tls\n      hosts: ["%s"]\n' "$host"
-  } > "$file"
+    if [ "$TLS_MODE" != values ]; then
+      annotations="$(
+        hm_annotation issuer cert-manager.io/cluster-issuer "$TLS_VALUE"
+        hm_annotation "certresolver traefikdefault" traefik.ingress.kubernetes.io/router.entrypoints websecure
+        hm_annotation "certresolver traefikdefault" traefik.ingress.kubernetes.io/router.tls true
+        hm_annotation certresolver traefik.ingress.kubernetes.io/router.tls.certresolver "$TLS_VALUE"
+      )"
+      if [ -n "$annotations" ]; then printf '  annotations:\n%s\n' "$annotations"; else printf '  annotations: {}\n'; fi
+    fi
+    printf '  hosts:\n    - host: "%s"\n      paths:\n        - path: /\n          pathType: Prefix\n' "$HOST"
+    case "$TLS_MODE" in
+      values) ;;
+      none) printf '  tls: []\n' ;;
+      *)
+        printf '  tls:\n    - hosts: ["%s"]\n' "$HOST"
+        [ -z "$secret" ] || printf '      secretName: "%s"\n' "$secret" ;;
+    esac
+  } > "$TMP/domain-values.yaml"
+}
+
+# Domain, ingress class and certificate: everything that can be asked or fail, before touching the release.
+hm_prepare() { # hm_prepare [values of the release to upgrade]
+  HM_CURRENT="${1:-}"
+  hm_ask_domain "$(printf '%s\n' "$HM_CURRENT" | sed -n 's/^  baseUrl: *//p' | tr -d '"' | head -n 1)"
+  if [ -z "$DOMAIN" ]; then
+    [ -z "$TLS_MODE" ] || warn "The certificate options need --domain: ignored"
+    return 0
+  fi
+  hm_check_domain
+  [ -n "$INGRESS_CLASS" ] || INGRESS_CLASS="$(hm_detect_class)"
+  hm_choose_tls
+  [ "$TLS_MODE" != letsencrypt ] || hm_letsencrypt
+  hm_domain_values
 }
 
 hm_domain_notes() {
   [ -n "$DOMAIN" ] || return 0
-  host="$(hm_host "$DOMAIN")"
-  say "  URL: https://$host (point its DNS to the ingress controller)"
-  if [ -z "$ISSUER" ]; then
-    say "  TLS: create the secret templaitor-tls in namespace $NAMESPACE, e.g."
-    say "    kubectl -n $NAMESPACE create secret tls templaitor-tls --cert=fullchain.pem --key=privkey.pem"
-  fi
+  say "  URL: https://$HOST (point its DNS to the ingress controller)"
+  case "$TLS_MODE" in
+    issuer) say "  TLS: cert-manager ($TLS_VALUE) issues templaitor-tls, usually within a minute: kubectl get certificate -n $NAMESPACE" ;;
+    secret)
+      say "  TLS: the secret $TLS_VALUE. If it does not exist yet:"
+      say "    kubectl -n $NAMESPACE create secret tls $TLS_VALUE --cert=fullchain.pem --key=privkey.pem" ;;
+    certresolver) say "  TLS: Traefik ($TLS_VALUE) requests the certificate when it loads the ingress; until then it serves its own" ;;
+    traefikdefault) say "  TLS: the default certificate of Traefik ($TLS_VALUE)" ;;
+    none) say "  TLS: none in the ingress; terminate it in front of the cluster" ;;
+  esac
 }
 
 hm_install() {
   hm_need
   if hm_exists; then ok "Helm release $NAME already exists in namespace $NAMESPACE"; say "  Use ${B}update${X} or ${B}reinstall${X}."; return; fi
-  hm_ask_domain
-  [ -z "$DOMAIN" ] || hm_domain_values
-  info "Installing $CHART into namespace $NAMESPACE${DOMAIN:+ for https://$(hm_host "$DOMAIN")}"
+  hm_prepare
+  hm_do_install
+}
+
+hm_do_install() {
+  info "Installing $CHART into namespace $NAMESPACE${HOST:+ for https://$HOST}"
   hm_run install --create-namespace
   ok "Installed. Next steps: helm get notes $NAME -n $NAMESPACE"
   hm_domain_notes
@@ -408,9 +652,8 @@ hm_install() {
 hm_update() {
   hm_need
   hm_exists || { warn "templaitor is not installed: installing"; hm_install; return; }
-  hm_ask_domain "$(helm get values "$NAME" -n "$NAMESPACE" -a 2>/dev/null | sed -n 's/^  baseUrl: *//p' | tr -d '"' | head -n 1)"
-  [ -z "$DOMAIN" ] || hm_domain_values
-  info "Upgrading $NAME in namespace $NAMESPACE${DOMAIN:+ for https://$(hm_host "$DOMAIN")}"
+  hm_prepare "$(helm get values "$NAME" -n "$NAMESPACE" -a 2>/dev/null)"
+  info "Upgrading $NAME in namespace $NAMESPACE${HOST:+ for https://$HOST}"
   hm_run upgrade --reuse-values
   ok "Upgraded ($(helm list -n "$NAMESPACE" -f "^$NAME\$" -o json 2>/dev/null | sed -n 's/.*"app_version":"\([^"]*\)".*/\1/p'))"
   hm_domain_notes
@@ -418,8 +661,9 @@ hm_update() {
 
 hm_reinstall() {
   hm_need
+  hm_prepare
   hm_exists && helm uninstall "$NAME" -n "$NAMESPACE" --wait >/dev/null
-  hm_install
+  hm_do_install
 }
 
 hm_uninstall() {
@@ -474,6 +718,12 @@ menu() {
   esac
 }
 
+set_tls() { # set_tls mode [name]: one certificate option at most
+  [ -z "$TLS_MODE" ] || die "Use only one of $TLS_FLAGS"
+  TLS_MODE="$1"
+  [ $# -lt 2 ] || { TLS_VALUE="$2"; hm_check_tls_name; }
+}
+
 main() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -494,8 +744,16 @@ main() {
       --domain=*) DOMAIN="${1#*=}" ;;
       --ingress-class) INGRESS_CLASS="${2:?--ingress-class needs a value}"; shift ;;
       --ingress-class=*) INGRESS_CLASS="${1#*=}" ;;
-      --cluster-issuer) ISSUER="${2:?--cluster-issuer needs a value}"; shift ;;
-      --cluster-issuer=*) ISSUER="${1#*=}" ;;
+      --tls-issuer|--cluster-issuer) set_tls issuer "${2:?$1 needs a value}"; shift ;;
+      --tls-issuer=*|--cluster-issuer=*) set_tls issuer "${1#*=}" ;;
+      --tls-secret) set_tls secret "${2:?--tls-secret needs a value}"; shift ;;
+      --tls-secret=*) set_tls secret "${1#*=}" ;;
+      --tls-certresolver) set_tls certresolver "${2:?--tls-certresolver needs a value}"; shift ;;
+      --tls-certresolver=*) set_tls certresolver "${1#*=}" ;;
+      --letsencrypt) set_tls letsencrypt ;;
+      --no-tls) set_tls none ;;
+      --acme-email) ACME_EMAIL="${2:?--acme-email needs a value}"; shift ;;
+      --acme-email=*) ACME_EMAIL="${1#*=}" ;;
       --purge) PURGE=1 ;;
       -y|--yes) YES=1 ;;
       -h|--help|help) usage; exit 0 ;;
@@ -504,6 +762,8 @@ main() {
     shift
   done
   case "$ACTION" in upgrade) ACTION=update ;; remove) ACTION=uninstall ;; esac
+  if [ -z "$TLS_MODE" ] && [ -n "${TEMPLAITOR_CLUSTER_ISSUER:-}" ]; then set_tls issuer "$TEMPLAITOR_CLUSTER_ISSUER"; fi
+  hm_check_email
 
   trap cleanup EXIT
   trap 'exit 130' INT TERM

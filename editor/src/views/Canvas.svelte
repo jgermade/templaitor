@@ -4,6 +4,8 @@
   import { describe } from '@shared/components.js'
   import { findNode } from '@shared/mjml-tree.js'
   import { chipify } from '@engine/design.js'
+  import { session } from '../lib/service.svelte.js'
+  import { inlineStaticImages } from '../lib/static-images.js'
 
   let { mode = 'design' } = $props()
 
@@ -19,10 +21,16 @@
 
   const post = (msg) => iframe?.contentWindow?.postMessage({ __tpl: true, ...msg }, '*')
 
-  // content
+  // content (hosted service: with its static images inlined, as the sandboxed iframe has no session)
+  let updates = 0
+  async function postContent(html, mode) {
+    const n = ++updates
+    if (session.isService) html = await inlineStaticImages(html)
+    if (n === updates) post({ type: 'update', html, mode }) // (unless a newer one started meanwhile)
+  }
   $effect(() => {
     const html = store.preview.html
-    if (ready && html) post({ type: 'update', html, mode })
+    if (ready && html) postContent(html, mode)
   })
 
   // selection
@@ -96,7 +104,7 @@
     switch (msg.type) {
       case 'ready':
         ready = true
-        if (store.preview.html) post({ type: 'update', html: store.preview.html, mode })
+        if (store.preview.html) postContent(store.preview.html, mode)
         post({ type: 'logic', items: Object.entries(store.logic.byId).map(([id, l]) => ({ id, tags: logicTags(l) })) })
         break
       case 'select':
