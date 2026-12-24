@@ -30,7 +30,7 @@ Or non-interactive: `curl -fsSL https://jgermade.github.io/templaitor/setup.sh |
 |---|---|---|
 | `binary` (default) | Self-contained bundle with its own Node.js (Linux/macOS, x64/arm64) in `<prefix>/lib/templaitor`, linked as `<prefix>/bin/templaitor` (`/usr/local` as root, `~/.local` otherwise) | `sh -s -- install` |
 | `docker` | The hosted service (`templaitor serve`) as the `templaitor` container, data in the `templaitor-data` volume, config in `~/.config/templaitor/docker.env` (secret generated) | `sh -s -- install --method docker --port 3000` |
-| `helm` | The hosted service on Kubernetes, chart `oci://ghcr.io/jgermade/charts/templaitor`; asks for the public domain and sets up the base URL and an ingress with TLS for it | `sh -s -- install --method helm --domain templaitor.example.com --cluster-issuer letsencrypt` |
+| `helm` | The hosted service on Kubernetes, chart `oci://ghcr.io/jgermade/charts/templaitor`; asks for the public domain and sets up the base URL and an ingress with TLS for it | `sh -s -- install --method helm --domain templaitor.example.com` |
 
 Actions: `install` (does nothing if it is already installed) · `update` (only when there is a newer
 release) · `reinstall` · `uninstall` (keeps data; `--purge` deletes the Docker volume / the Helm PVC and
@@ -38,10 +38,24 @@ Secret) · `status`. Options: `--version 0.2.0` (default: latest), `--prefix`, `
 `--values`, `-y` (no confirmations). Downloads are verified against the published SHA-256.
 
 With Helm, `install` and `update` ask for the public domain (`--domain`; on `update` an empty answer keeps
-the current one): it becomes `config.baseUrl` (`https://<domain>`) and an ingress for it with TLS from the
-secret `templaitor-tls`, issued by cert-manager when `--cluster-issuer` names a ClusterIssuer (otherwise
-create the secret yourself). `--ingress-class` picks the ingress class (default: the cluster's). Without a
-domain the service is reachable only inside the cluster; a `--values` file replaces the question.
+the current one): it becomes `config.baseUrl` (`https://<domain>`) and an ingress for it. `--ingress-class`
+picks the ingress class (default: the cluster's). Without a domain the service is reachable only inside the
+cluster; a `--values` file replaces the question.
+
+The script looks in the cluster (with `kubectl`) for a certificate for that domain, and proposes the first of:
+a TLS secret of the namespace that covers it, Traefik's default certificate when it covers it, a cert-manager
+ClusterIssuer, or a Traefik ACME resolver (the usual one in k3s). When there is none it asks, or stops if it
+cannot ask. To choose it yourself:
+
+| Option | Certificate |
+|---|---|
+| `--tls-issuer <name>` (or `--cluster-issuer`) | Issued by that cert-manager ClusterIssuer |
+| `--tls-secret <name>` | That TLS secret of the namespace |
+| `--tls-certresolver <name>` | Requested by Traefik with that ACME resolver |
+| `--letsencrypt` (`--acme-email <email>`) | Let's Encrypt: installs cert-manager when missing and creates the ClusterIssuer `letsencrypt-prod`. The domain must reach the cluster on port 80 |
+| `--no-tls` | None: TLS is terminated in front of the cluster |
+
+To change the certificate of an installed release, run `update` with `--domain` (and one of these options).
 
 Without the script:
 

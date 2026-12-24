@@ -73,12 +73,12 @@
     <!-- hosted service: back to the console's dashboard -->
     <a class="brand" href="/" title="Dashboard">
       <img src={logo} width="22" height="22" alt="" />
-      <b>templ<span class="ai">ai</span>tor</b><span class="sr"> · dashboard</span>
+      <b class="label">templ<span class="ai">ai</span>tor</b><span class="sr"> · dashboard</span>
     </a>
   {:else}
     <div class="brand" title={store.project?.name}>
       <img src={logo} width="22" height="22" alt="" />
-      <b>templ<span class="ai">ai</span>tor</b>
+      <b class="label">templ<span class="ai">ai</span>tor</b>
     </div>
   {/if}
 
@@ -92,7 +92,7 @@
   {/if}
 
   <div class="path">
-    <button class="link" onclick={() => (picking = !picking)} title="Open a template, component or layout">
+    <button class="link" onclick={() => (picking = !picking)} title={`${store.doc?.id ?? ''} · open a template, component or layout`}>
       <span class="at" class:comp={store.isComponent} class:lay={store.isLayout} class:pdf={store.isPdf}><Icon name={store.isComponent ? 'component' : store.isLayout ? 'layout' : store.isPdf ? 'pdf' : 'email'} size={13} label={store.isComponent ? 'Component' : store.isLayout ? 'Layout' : store.isPdf ? 'PDF document' : 'Email'} /></span>
       <span class="id">{store.isComponent ? `${store.project?.componentsDir}/` : ''}{store.isLayout ? '_layouts/' : ''}{store.doc?.id ?? '…'}{store.isLayout ? '' : '/'}</span>
     </button>
@@ -119,12 +119,12 @@
   <button class="ghost icon" disabled={!store.history.length} onclick={() => store.undo()} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" size={16} /></button>
   <button class="ghost icon" disabled={!store.future.length} onclick={() => store.redo()} title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><Icon name="redo" size={16} /></button>
   <button class="ghost" onclick={() => (versionsOpen = true)} disabled={!store.doc} title="Versions of this document: save, compare, restore">
-    <Icon name="history" size={15} />
-    Versions
+    <Icon name="versions" size={15} />
+    <span class="label">Versions</span>
   </button>
   <VersionsPanel bind:open={versionsOpen} />
   {#if session.canEdit}
-    <button class="ghost" onclick={() => store.compile()} title="Compile to {store.project?.outDir}/ ({store.outputSyntax === 'django' ? 'Django' : 'Jinja2'} syntax; choose it in Code › Output)"><Icon name="settings" size={15} /> Compile</button>
+    <button class="ghost" onclick={() => store.compile()} title="Compile to {store.project?.outDir}/ ({store.outputSyntax === 'django' ? 'Django' : 'Jinja2'} syntax; choose it in Code › Output)"><Icon name="compile" size={15} /> <span class="label">Compile</span></button>
     <button class="save" class:primary={store.dirty} disabled={!store.dirty} onclick={() => store.save()} title="Save (Ctrl+S)">
       {store.dirty ? 'Save' : 'Saved'}
     </button>
@@ -142,7 +142,7 @@
   </div>
 
   {#if store.project?.smtp && !store.isPdf && session.canEdit}
-    <button class="send" onclick={sendTest} title="Send a test email (SMTP)">{store.project.smtp.label} <Icon name="send" size={17} /></button>
+    <button class="send" onclick={sendTest} title="Send a test email (SMTP)"><span class="label">{store.project.smtp.label}</span> <Icon name="send" size={17} /></button>
   {/if}
   {#if store.project?.smtp?.web}
     <a
@@ -172,8 +172,10 @@
   .brand { display: flex; align-items: center; gap: 7px; margin-right: 10px; font-size: 15px; letter-spacing: -.2px; color: inherit; text-decoration: none; }
   a.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
   .brand .ai { background: linear-gradient(90deg, #8b5cf6, #ec4899); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  .path { position: relative; min-width: 0; }
-  .link { display: flex; align-items: center; gap: 8px; border: 0; background: none; padding: 2px 4px; min-width: 0; }
+  /* only the document's name gives way (with an ellipsis); everything else keeps its size */
+  header > :global(*) { flex-shrink: 0; }
+  header > .path { position: relative; flex-shrink: 1; min-width: 90px; }
+  .link { display: flex; max-width: 100%; align-items: center; gap: 8px; border: 0; background: none; padding: 2px 4px; min-width: 0; }
   .at {
     display: inline-grid; place-content: center; width: 20px; height: 20px; border-radius: 4px; flex: none;
     border: 1px solid #93c5fd; color: #2563eb; background: #eff6ff; font-size: 12px;
@@ -208,4 +210,20 @@
   .send:hover:not(:disabled) { background: #2f5be0; }
   .ext { display: grid; place-content: center; width: 40px; height: 100%; color: #3f3f46; border-radius: 6px; }
   .ext:hover { background: #f4f4f5; }
+
+  /* narrower windows: icons without their text (still there for screen readers) */
+  @media (max-width: 1440px) {
+    .ghost .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  }
+  @media (max-width: 1300px) {
+    .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    .brand { margin-right: 0; }
+    .app select { max-width: 110px; }
+    .save { min-width: 60px; }
+    .send { padding: 0 12px; }
+    header { gap: 3px; padding-left: 8px; }
+    header > .path { min-width: 60px; }
+    .seg button { padding: 3px 6px; }
+    .icon { padding: 2px 5px; }
+  }
 </style>
