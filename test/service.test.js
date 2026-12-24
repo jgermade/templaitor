@@ -917,6 +917,9 @@ for (const [driver, pgUrl] of DRIVERS) test(`service (${driver}): setup mode —
     const passkey = await c.post('/auth/passkeys/register/options', {})
     assert.equal(passkey.status, 200, JSON.stringify(passkey.data))
     assert.equal(passkey.data.options.user.name, 'templaitor:boss@example.com')
+    // asked for, because the checks of the response require it
+    assert.equal(passkey.data.options.authenticatorSelection.userVerification, 'required')
+    assert.equal((await c.post('/auth/passkeys/login/options')).data.options.userVerification, 'required')
     assert.equal((await svc.service.repo.owner()).email, 'boss@example.com')
     const stored = await svc.service.repo.setting('smtp')
     assert.equal(stored.host, 'smtp.example.com')
