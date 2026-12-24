@@ -18,6 +18,7 @@
     "type": "git",
     "url": "git+https://github.com/jgermade/templaitor.git"
   },
+  "license": "MIT",
   "type": "module",
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
