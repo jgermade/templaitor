@@ -838,6 +838,64 @@ templaitor.config.yml · templates/   this repository's templates (deployed and 
 examples/demo/             demo project (starter of new applications)
 ```
 
+## Automatic deploys
+
+A release can end by deploying itself with [deploymatic](https://github.com/jgermade/deploymatic): the last job of
+`release.yml` asks the server for the deploy with its GitHub OIDC token (`scripts/request-deploy.sh`, no secrets)
+and waits for the result. It is off until the repository variable `DEPLOYMATIC_URL` exists. The image is signed,
+and deploymatic checks the signature and deploys it by digest.
+
+1. Install templaitor once with `setup.sh --method helm`: deploymatic changes only its image.
+2. Let deploymatic change workloads in that namespace (values of its Helm chart):
+
+   ```yaml
+   rbac:
+     namespaces:
+       - name: templaitor
+   ```
+
+3. Declare the project in the configuration of deploymatic, or the same in its admin panel. `audience` is the
+   public URL of deploymatic, exactly as in `DEPLOYMATIC_URL`:
+
+   ```yaml
+   projects:
+     templaitor:
+       artifact:
+         image: ghcr.io/jgermade/templaitor
+         version_pattern: '^\d+\.\d+\.\d+$'
+         cosign:
+           identity: https://github.com/jgermade/templaitor/.github/workflows/release.yml@refs/heads/main
+           issuer: https://token.actions.githubusercontent.com
+       environments:
+         production:
+           allow:
+             - issuer: github
+               audience: https://deploy.example.com
+               claims:
+                 sub: repo:jgermade/templaitor:environment:production
+                 job_workflow_ref: jgermade/templaitor/.github/workflows/release.yml@refs/heads/main
+           target:
+             type: kubernetes
+             namespace: templaitor
+             workload: deployment/templaitor
+             container: templaitor
+   ```
+
+4. In GitHub, set the variable (*Settings → Secrets and variables → Actions → Variables*):
+   `DEPLOYMATIC_URL=https://deploy.example.com`.
+
+With SQLite there is one replica, so each deploy has a short interruption. A version that does not start is reported
+as failed but not rolled back: `kubectl rollout undo deployment/templaitor -n templaitor`. Changes of the Helm chart
+itself still need `setup.sh update --method helm`.
+
+Check the signature of an image by hand:
+
+```bash
+cosign verify ghcr.io/jgermade/templaitor:latest \
+  --certificate-identity https://github.com/jgermade/templaitor/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 ## Website, CI and releases
 
 - **Landing page**: `site/` (static, accessible: axe-core reports no WCAG violations on desktop and
@@ -869,7 +927,7 @@ examples/demo/             demo project (starter of new applications)
 - **`release.yml`** (manual, input `version`: `patch` · `minor` · `major`): computes the next version,
   runs `build.yml` with it, commits the version bump, tags `vX.Y.Z`, creates the GitHub release with the
   build attached, pushes the Docker image to `ghcr.io/jgermade/templaitor` (`X.Y.Z`, `X.Y`, `latest`;
-  amd64 + arm64) and the chart to `oci://ghcr.io/jgermade/charts/templaitor`, and deploys the site
+  amd64 + arm64), signed with cosign, and the chart to `oci://ghcr.io/jgermade/charts/templaitor`, and deploys the site
   (with `setup.sh`) to GitHub Pages.
   Requires *Settings → Pages → Source: GitHub Actions*, permission for the workflow to push the version
   commit and tag to the branch it runs on, and — after the first release — the `templaitor` and
