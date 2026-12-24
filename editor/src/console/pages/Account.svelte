@@ -10,7 +10,7 @@
   let busy = $state(false)
   let error = $state('')
   let notice = $state('')
-  const when = (t) => t ? new Date(t).toLocaleString() : '—'
+  const when = (t) => t ? new Date(t).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '—'
 
   onMount(() => run(async () => { passkeys = await svc.get('/auth/passkeys') }))
   async function run(fn) {
@@ -74,7 +74,7 @@
 <ul class="list">
   {#each passkeys as p (p.id)}
     <li><span><Icon name="key" size={13} /> {p.name}<br><span class="muted small">{details(p)}</span></span>
-      <span><button class="ghost" onclick={() => renamePasskey(p)} aria-label={`Rename ${p.name}`}>Rename</button><button class="ghost danger" onclick={() => removePasskey(p)} aria-label={`Remove ${p.name}`}>Remove</button></span>
+      <span class="actions"><button class="ghost" onclick={() => renamePasskey(p)} aria-label={`Rename ${p.name}`}>Rename</button><button class="ghost danger" onclick={() => removePasskey(p)} aria-label={`Remove ${p.name}`}>Remove</button></span>
     </li>
   {:else}<li class="muted">No passkeys yet</li>{/each}
 </ul>
@@ -84,6 +84,7 @@
 {#if error}<p class="error" role="alert">{error}</p>{/if}
 
 <style>
+  .actions { flex: none; }
   .row { display: flex; gap: 6px; max-width: 420px; }
   .row input { flex: 1; padding: 6px 8px; }
   .list { list-style: none; padding: 0; margin: 0 0 10px; max-width: 640px; }
