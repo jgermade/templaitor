@@ -1,8 +1,8 @@
 # Manual release: bumps the version, runs build.yml, creates the GitHub release with the build attached
 # (npm package, editor zip, binary bundles, Helm chart), publishes the Docker image
 # (ghcr.io/<owner>/templaitor), signed with cosign (keyless), and the Helm chart (oci://ghcr.io/<owner>/charts/templaitor), and deploys
-# the landing page with setup.sh to GitHub Pages (pages.yml). It sends the npm package to npm as a staged version,
-# with trusted publishing (no npm secret): it is public when a maintainer approves it on npm. With the repository variable DEPLOYMATIC_URL set,
+# the landing page with setup.sh to GitHub Pages (pages.yml). It publishes the npm package
+# with trusted publishing (no npm secret). With the repository variable DEPLOYMATIC_URL set,
 # it ends by asking that deploymatic server to deploy the version.
 #
 # Requirements: this workflow as the trusted publisher of the package (npm: Settings → Trusted publishing); Settings → Pages → Source: "GitHub Actions"; the workflow must be allowed to push
@@ -163,7 +163,7 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
           echo "Image: \`${image}\`" >> "$GITHUB_STEP_SUMMARY"
 
-  # the archive of the GitHub release, as a staged version: approved on npm with a second factor
+  # the archive of the GitHub release
   npm:
     needs: [version, release]
     runs-on: ubuntu-latest
@@ -183,13 +183,11 @@ jobs:
           name: build
           path: artifacts
 
-      # `npm stage` needs npm 11.15 or later
+      # trusted publishing needs npm 11.5.1 or later
       - run: npm install --global npm@^11.15.0
 
-      - name: Send to npm, to be approved there
-        run: |
-          npm stage publish "./artifacts/${ARCHIVE}"
-          echo "\`${ARCHIVE}\` waits for approval on npm (Staged Packages)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish on npm
+        run: npm publish "./artifacts/${ARCHIVE}"
 
   # the chart is taken from the release assets: chart.yml can also republish it by hand
   helm:

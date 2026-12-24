@@ -944,13 +944,11 @@ cosign verify ghcr.io/jgermade/templaitor:latest \
   PDF rendered and validated with a11y-pdf).
 - **`release.yml`** (manual, input `version`: `patch` · `minor` · `major`): computes the next version,
   runs `build.yml` with it, commits the version bump, tags `vX.Y.Z`, creates the GitHub release with the
-  build attached, sends the npm package to npm, pushes the Docker image to `ghcr.io/jgermade/templaitor` (`X.Y.Z`, `X.Y`, `latest`;
+  build attached, publishes the npm package, pushes the Docker image to `ghcr.io/jgermade/templaitor` (`X.Y.Z`, `X.Y`, `latest`;
   amd64 + arm64), signed with cosign, and the chart to `oci://ghcr.io/jgermade/charts/templaitor`, and deploys the site
   (with `setup.sh`) to GitHub Pages.
-  The npm version is staged: it is public when a maintainer approves it on npm (*Staged Packages*, or
-  `npm stage approve <id>`).
   Requires `release.yml` as the trusted publisher of the package (npm: *Settings → Trusted publishing*, allowing
-  only `npm stage publish`; there is no npm token), *Settings → Pages → Source: GitHub Actions*, permission for the workflow to push the version
+  `npm publish`; there is no npm token), *Settings → Pages → Source: GitHub Actions*, permission for the workflow to push the version
   commit and tag to the branch it runs on, and — after the first release — the `templaitor` and
   `charts/templaitor` packages set to **public** in GitHub (*Packages → Package settings*) so they can be
   pulled without logging in.
