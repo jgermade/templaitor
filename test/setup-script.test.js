@@ -108,7 +108,7 @@ exit 0
     assert.match(calls, /enabled: true/)
     assert.match(calls, /cert-manager\.io\/cluster-issuer: "letsencrypt"/)
     assert.match(calls, /- host: "templaitor\.example\.com"\n\s+paths:\n\s+- path: \/\n\s+pathType: Prefix/)
-    assert.match(calls, /secretName: templaitor-tls\n\s+hosts: \["templaitor\.example\.com"\]/)
+    assert.match(calls, /- hosts: \["templaitor\.example\.com"\]\n\s+secretName: "templaitor-tls"/)
     assert.match(r.stderr, /URL: https:\/\/templaitor\.example\.com/)
 
     fs.rmSync(log)
@@ -123,4 +123,149 @@ exit 0
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+// A cluster for the certificate detection: `kubectl` answers from `cluster`, a list of [pattern, output]
+// (patterns of `case`, on the arguments); anything else fails, as for a missing resource or permission.
+const skipTls = process.platform === 'win32' || !has('openssl') ? 'needs a POSIX shell and openssl' : false
+function fakeCluster({ cluster = [], installed = '' } = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-tls-'))
+  const bin = path.join(tmp, 'bin')
+  const log = path.join(tmp, 'calls.log')
+  fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(bin, 'helm'), `#!/bin/sh
+case "$1" in status) [ -f "${tmp}/installed" ]; exit ;; get) cat "${tmp}/release" 2>/dev/null; exit ;; list) exit 0 ;; esac
+echo "helm $*" >> "${log}"
+for a in "$@"; do [ "$prev" = --values ] && cat "$a" >> "${log}"; prev="$a"; done
+exit 0
+`, { mode: 0o755 })
+  if (installed) for (const f of ['installed', 'release']) fs.writeFileSync(path.join(tmp, f), installed)
+  const cases = cluster.map(([pattern, out], i) => {
+    fs.writeFileSync(path.join(tmp, `out${i}`), out)
+    return `  ${pattern}) cat "${tmp}/out${i}"; exit 0 ;;`
+  })
+  fs.writeFileSync(path.join(bin, 'kubectl'), `#!/bin/sh
+case "$*" in
+  apply*) echo "kubectl $*" >> "${log}"; cat "$3" >> "${log}"; exit 0 ;;
+  wait*) exit 0 ;;
+${cases.join('\n')}
+esac
+exit 1
+`, { mode: 0o755 })
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, NO_COLOR: '1' }
+  delete env.TEMPLAITOR_CLUSTER_ISSUER
+  return {
+    tmp,
+    run(action, ...argv) {
+      fs.rmSync(log, { force: true })
+      const r = spawnSync('sh', [SETUP, action, '--method', 'helm', '--domain', 'mail.example.com', '-y', ...argv], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+      return { ...r, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '' }
+    },
+    clean: () => fs.rmSync(tmp, { recursive: true, force: true }),
+  }
+}
+/** The certificate of a TLS secret, as kubectl prints `.data.tls\.crt` */
+function certificate(name, days = 30) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-crt-'))
+  try {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(dir, 'k'), '-out', path.join(dir, 'c'),
+      '-days', String(days), '-subj', '/CN=test', '-addext', `subjectAltName=DNS:${name}`], { stdio: 'ignore' })
+    return fs.readFileSync(path.join(dir, 'c')).toString('base64')
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+}
+const RESOLVER = [`'get daemonsets -A'*`, '["--entryPoints.web.address=:8000","--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"]\n']
+const RELEASE = 'config:\n  baseUrl: https://old.example.com\ningress:\n  annotations:\n    cert-manager.io/cluster-issuer: le\n'
+const CLASS = [`'get ingressclass -o'*`, 'traefik true\n']
+const ISSUERS = [`'get clusterissuers.cert-manager.io -o'*`, 'le-staging\nle\n']
+
+test('setup.sh: helm finds the certificate of the ingress in the cluster', { skip: skipTls }, () => {
+  const wildcard = certificate('*.example.com')
+  const secrets = (ns, name, crt) => [[`'get secrets -n ${ns} '*`, name], [`'get secret -n ${ns} ${name} '*tls*crt*`, crt]]
+  const check = (options, fn) => { const c = fakeCluster(options); try { fn(c) } finally { c.clean() } }
+
+  // Traefik with its own ACME resolver, run as a DaemonSet
+  check({ cluster: [CLASS, RESOLVER] }, (c) => {
+    const { status, stderr, calls } = c.run('install')
+    assert.equal(status, 0, stderr)
+    assert.match(calls, /className: "traefik"/)
+    assert.match(calls, /router\.tls\.certresolver: "letsencrypt"/)
+    assert.match(calls, /router\.entrypoints: "websecure"/)
+    assert.match(calls, /- hosts: \["mail\.example\.com"\]/)
+    assert.doesNotMatch(calls, /secretName|cluster-issuer|null/)
+  })
+  // … which is of no use to another ingress controller
+  check({ cluster: [[`'get ingressclass -o'*`, 'nginx true\n'], [`'get ingressclass nginx'*`, 'k8s.io/ingress-nginx'], RESOLVER] }, (c) => {
+    const { status, stderr, calls } = c.run('install')
+    assert.equal(status, 1)
+    assert.match(stderr, /needs a certificate: use --letsencrypt/)
+    assert.equal(calls, '', 'helm is not called without a certificate')
+  })
+  // a secret that covers the domain comes first; not an expired one, nor one for other names
+  check({ cluster: [CLASS, RESOLVER, ISSUERS, ...secrets('templaitor', 'wild', wildcard)] }, (c) => {
+    const { calls } = c.run('install')
+    assert.match(calls, /secretName: "wild"/)
+    assert.match(calls, /annotations: \{\}/)
+  })
+  check({ cluster: [CLASS, ISSUERS, ...secrets('templaitor', 'other', certificate('*.example.org'))] }, (c) => {
+    const { calls } = c.run('install')
+    assert.match(calls, /cluster-issuer: "le"/, 'the ClusterIssuer that is not for staging')
+    assert.match(calls, /secretName: "templaitor-tls"/)
+  })
+  // Traefik's default certificate
+  check({ cluster: [CLASS, [`'get tlsstores.traefik.io'*`, 'kube-system default wild\n'], [`'get secret -n kube-system wild '*`, wildcard]] }, (c) => {
+    const { calls } = c.run('install')
+    assert.match(calls, /router\.tls: "true"/)
+    assert.doesNotMatch(calls, /secretName|certresolver/)
+  })
+  // the secret cert-manager left from a previous install keeps its issuer (it would not be renewed otherwise)
+  check({ installed: RELEASE, cluster: [CLASS, ISSUERS, [`'get secret -n templaitor templaitor-tls '*issuer-kind*`, 'ClusterIssuer mine'],
+    [`'get clusterissuers.cert-manager.io mine '*`, 'x'], ...secrets('templaitor', 'templaitor-tls', wildcard)] }, (c) => {
+    const { calls } = c.run('reinstall')
+    assert.match(calls, /cluster-issuer: "mine"/)
+  })
+  // a reinstall without a certificate stops before uninstalling; the secret of another namespace is named
+  check({ installed: RELEASE, cluster: [CLASS, [`'get secrets -A '*`, 'web wild\n'], [`'get secret -n web wild '*`, wildcard]] }, (c) => {
+    const { status, stderr, calls } = c.run('reinstall')
+    assert.equal(status, 1)
+    assert.match(stderr, /web\/wild covers it/)
+    assert.equal(calls, '')
+  })
+})
+
+test('setup.sh: helm certificate options', { skip: skipTls }, () => {
+  const c = fakeCluster({ installed: RELEASE, cluster: [CLASS] })
+  try {
+    // an upgrade reuses the values of the release: what the previous certificate needed is removed
+    let r = c.run('update', '--tls-certresolver', 'le')
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.calls, /cert-manager\.io\/cluster-issuer: null/)
+    assert.match(r.calls, /certresolver: "le"/)
+    r = c.run('update', '--no-tls')
+    assert.match(r.calls, /cluster-issuer: null/)
+    assert.doesNotMatch(r.calls, /router/, 'only what the release has')
+    assert.match(r.calls, /tls: \[\]/)
+
+    const values = path.join(c.tmp, 'values.yaml')
+    fs.writeFileSync(values, 'ingress:\n  tls:\n    - secretName: mine\n')
+    r = c.run('update', '--values', values)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(r.calls.match(/tls:/g).length, 1, 'only the one of the file')
+
+    r = c.run('update', '--letsencrypt', '--acme-email', 'ops@example.com')
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.calls, /helm upgrade --install cert-manager oci:\S+ --version v[\d.]+/)
+    assert.match(r.calls, /kind: ClusterIssuer[\s\S]*email: "ops@example\.com"[\s\S]*ingressClassName: "traefik"/)
+    assert.match(r.calls, /cluster-issuer: "letsencrypt-prod"/)
+
+    for (const [argv, error] of [
+      [['--no-tls', '--tls-secret', 'x'], /Use only one of/],
+      [['--tls-secret', 'a"b'], /Invalid name/],
+      [['--letsencrypt', '--acme-email', 'nope'], /Invalid email/],
+    ]) {
+      r = c.run('update', ...argv)
+      assert.equal(r.status, 1)
+      assert.match(r.stderr, error)
+      assert.equal(r.calls, '')
+    }
+  } finally { c.clean() }
 })
