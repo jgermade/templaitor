@@ -8,3 +8,4 @@ templaitor.server.yml
 data/
 deploy/.env
 .templaitor/
+vendor/
