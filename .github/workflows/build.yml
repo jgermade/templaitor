@@ -38,6 +38,8 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the npm package ships the version history of the templates
 
       - uses: actions/setup-node@v4
         with:
@@ -99,6 +101,11 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           mkdir -p artifacts
           npm pack --pack-destination artifacts
+          # installed from the archive, it creates a project from the demo (what `serve` does for a new application)
+          mkdir "$RUNNER_TEMP/npm" && (cd "$RUNNER_TEMP/npm" && npm init -y > /dev/null \
+            && npm install --no-audit --no-fund "$GITHUB_WORKSPACE/artifacts/templaitor-${version}.tgz" \
+            && test "$(npx templaitor version)" = "$version" \
+            && npx templaitor compile --cwd node_modules/templaitor/examples/demo --out-dir "$PWD/out" --strict)
           (cd dist && zip -q -r "../artifacts/templaitor-editor-${version}.zip" editor)
 
       # Self-contained bundles (app + production deps + official Node.js) for linux/darwin × x64/arm64

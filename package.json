@@ -2,6 +2,22 @@
   "name": "templaitor",
   "version": "0.2.0",
   "description": "Generic MJML template editor with Jinja2 or Django output, WYSIWYG editing, reusable components and accessible PDFs",
+  "keywords": [
+    "mjml",
+    "email",
+    "templates",
+    "jinja2",
+    "django",
+    "pdf",
+    "accessibility",
+    "pdf-ua",
+    "editor"
+  ],
+  "homepage": "https://jgermade.github.io/templaitor/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jgermade/templaitor.git"
+  },
   "type": "module",
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
@@ -20,6 +36,8 @@
     "bin",
     "src",
     "dist/editor",
+    "examples/demo/templaitor.config.yml",
+    "examples/demo/templates",
     "templaitor.config.yml",
     "templates",
     ".templaitor",
