@@ -39,7 +39,7 @@ async function download(url, maxBytes, fetchImpl) {
     redirect: 'manual',
     signal: AbortSignal.timeout(TIMEOUT_MS),
     // Google Fonts serves TrueType to clients it does not recognise as browsers (WOFF2 to browsers):
-    // a11y-pdf reads TrueType and OpenType only
+    // every engine reads it (a11y-pdf before 0.1.1 did not read WOFF2)
     headers: { 'User-Agent': 'templaitor' },
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)

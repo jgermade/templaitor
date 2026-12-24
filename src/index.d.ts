@@ -53,7 +53,7 @@ export interface Engine<T extends object = BundledTemplateData> {
   /** Files of a rendered email's attachments */
   attachments(message: RenderedMessage): Promise<AttachmentFile[]>
   /** A PDF template rendered with data */
-  pdf<K extends keyof T & string>(id: K, options?: RenderOptions<T[K]> & { engine?: 'weasyprint' | 'prince' | 'chromium' }):
+  pdf<K extends keyof T & string>(id: K, options?: RenderOptions<T[K]> & { engine?: 'weasyprint' | 'prince' | 'a11y-pdf' | 'chromium' }):
     Promise<{ pdf: Buffer; engine: string; locale: string; title: string; version: RenderedMessage['version'] }>
   /** The compiled output of a template in one language, without data, in Jinja2 or Django syntax (default: output.syntax) */
   compile(id: keyof T & string, options?: { lang?: string; syntax?: OutputSyntax }):

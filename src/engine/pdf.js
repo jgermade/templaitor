@@ -12,6 +12,10 @@
 //     margin: 15mm          # or { top, right, bottom, left }
 //     header: ""            # header text ({page}, {pages}, {title})
 //     footer: "{page} / {pages}"
+//     pdfa: 3b              # optional: PDF/A (archiving) as well as PDF/UA-1: 2a · 2b · 2u · 3a · 3b · 3u
+//     fillable: true        # optional: form fields can be filled in (otherwise drawn with their values)
+//     attachments:          # optional: files of the static directory, embedded in the PDF
+//       - { file: data.csv, description: "The figures of the table" }
 //   ---
 //
 // The compiled HTML is the same for every engine: it uses standard paged-media
@@ -24,11 +28,48 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { embedWebFonts, DEFAULT_FONT_HOSTS } from './web-fonts.js'
 
 const require = createRequire(import.meta.url)
 
 export const PAGE_SIZES = { A3: [297, 420], A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4], Legal: [215.9, 355.6] }
+
+/** PDF/A levels a document can ask for (`pdf.pdfa`); of them, only the 3 ones allow attachments */
+export const PDFA_LEVELS = ['2a', '2b', '2u', '3a', '3b', '3u']
+
+/** `pdf.pdfa` as a level: 3b, '3B' and 'PDF/A-3b' → '3b'; another text as it is (renderPdf rejects it) */
+function pdfaLevel(value) {
+  if (value == null || value === false || value === '') return null
+  return String(value).trim().toLowerCase().replace(/^pdf\/?a-?/, '')
+}
+
+/** `pdf.attachments` → [{ file, description }], with paths relative to the static directory */
+function embeddedFiles(value) {
+  if (value == null || value === '') return []
+  return (Array.isArray(value) ? value : [value]).map((entry) => {
+    const { file, description } = entry && typeof entry === 'object' ? entry : { file: entry }
+    return {
+      file: path.posix.normalize(String(file ?? '').trim().replace(/^\/?static\//, '').replace(/^\/+/, '')),
+      description: description != null ? String(description) : '',
+    }
+  })
+}
+
+/** A path inside the static directory (not empty, nor going up) */
+const insideStatic = (file) => !!file && file !== '.' && file !== '..' && !file.startsWith('../')
+
+/** What is wrong with the options of a PDF document → messages */
+export function pdfOptionProblems(opts, { staticDir } = {}) {
+  const out = []
+  if (opts.pdfa && !PDFA_LEVELS.includes(opts.pdfa)) out.push(`Unknown PDF/A level "${opts.pdfa}" (pdf.pdfa: ${PDFA_LEVELS.join(', ')})`)
+  if (opts.attachments.length && /^2/.test(opts.pdfa || '')) out.push(`PDF/A-${opts.pdfa} does not allow attachments (pdf.attachments): use 3a, 3b or 3u`)
+  for (const { file } of opts.attachments) {
+    if (!insideStatic(file)) out.push(`Not a file of the static directory (pdf.attachments): "${file}"`)
+    else if (staticDir && !fs.existsSync(path.join(staticDir, file))) out.push(`Attached file not found in the static directory (pdf.attachments): ${file}`)
+  }
+  return out
+}
 
 export function isPdf(meta) {
   return String(meta?.format || '').toLowerCase() === 'pdf'
@@ -51,6 +92,9 @@ export function pdfOptions(meta = {}) {
     margin,
     header: o.header ? String(o.header) : '',
     footer: o.footer ? String(o.footer) : '',
+    pdfa: pdfaLevel(o.pdfa),
+    fillable: o.fillable === true,
+    attachments: embeddedFiles(o.attachments),
   }
 }
 
@@ -149,8 +193,13 @@ function desktopMediaRules(html) {
 
 export function injectPrintCss(html, opts, { title = '' } = {}) {
   const css = printCss(opts, { title, mediaRules: desktopMediaRules(html), fontFamily: documentFontFamily(html) })
+  const attr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  // files embedded in the PDF: WeasyPrint and a11y-pdf read <link rel="attachment">
+  const links = (opts.attachments || []).filter(a => insideStatic(a.file)).map(a =>
+    `<link rel="attachment" href="/static/${attr(a.file.split('/').map(encodeURIComponent).join('/'))}"${a.description ? ` title="${attr(a.description)}"` : ''}>\n`).join('')
   return html
-    .replace('</head>', `<style type="text/css" data-tpl-print>\n${css}\n</style>\n</head>`)
+    // (a function: `$` in the texts is not a replacement pattern)
+    .replace('</head>', () => `${links}<style type="text/css" data-tpl-print>\n${css}\n</style>\n</head>`)
     // the "email" role added by MJML does not apply to a document
     .replace(/\saria-roledescription="email"/, '')
     .replace(/(<div[^>]*?)\srole="article"/, '$1 role="document"')
@@ -179,7 +228,7 @@ export const PDF_ENGINES = {
   },
   'a11y-pdf': {
     label: 'a11y-pdf', pdfua: true, license: 'Free (MIT)',
-    install: 'cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli  (≥ 0.1.0), or TEMPLAITOR_A11Y_PDF=/path',
+    install: 'cargo install --git https://github.com/jgermade/a11y-pdf a11y-pdf-cli  (≥ 0.1.0; PDF/A, forms and attachments: ≥ 0.3.0), or TEMPLAITOR_A11Y_PDF=/path',
     bin: () => process.env.TEMPLAITOR_A11Y_PDF || 'a11y-pdf',
   },
   chromium: {
@@ -190,7 +239,24 @@ export const PDF_ENGINES = {
 
 export const ENGINE_ORDER = ['weasyprint', 'prince', 'a11y-pdf', 'chromium']
 
+/** Options of a document that not every engine has: which engines do, and how to name them in messages */
+const FEATURES = {
+  pdfa: { label: 'PDF/A (pdf.pdfa)', engines: ['a11y-pdf'], flag: '--pdf-a' },
+  fillable: { label: 'fillable forms (pdf.fillable)', engines: ['a11y-pdf'], flag: '--fillable-forms' },
+  attachments: { label: 'attachments (pdf.attachments)', engines: ['weasyprint', 'a11y-pdf'], flag: '--attach' },
+}
+
+/** The features of FEATURES a document uses */
+export function requiredFeatures(opts = {}) {
+  return [opts.pdfa && 'pdfa', opts.fillable && 'fillable', opts.attachments?.length && 'attachments'].filter(Boolean)
+}
+
+/** Whether an engine has every feature (installed or not) */
+const supports = (id, features) => features.every(f => FEATURES[f].engines.includes(id))
+
 const availability = new Map()
+// options of the installed a11y-pdf (`a11y-pdf render --help`): older releases have fewer
+let a11yPdfHelp = ''
 
 export function engineAvailable(id) {
   if (!availability.has(id)) {
@@ -200,7 +266,8 @@ export function engineAvailable(id) {
     } else if (id === 'a11y-pdf') {
       // `render --root` and `--format json` arrived in 0.1.0
       const r = spawnSync(PDF_ENGINES[id].bin(), ['render', '--help'], { encoding: 'utf8', timeout: 15000 })
-      ok = r.status === 0 && String(r.stdout).includes('--root')
+      a11yPdfHelp = r.status === 0 ? String(r.stdout) : ''
+      ok = a11yPdfHelp.includes('--root')
     } else if (PDF_ENGINES[id]) {
       ok = spawnSync(PDF_ENGINES[id].bin(), ['--version'], { stdio: 'ignore', timeout: 15000 }).status === 0
     }
@@ -216,27 +283,56 @@ export function listEngines() {
   return ENGINE_ORDER.map(id => ({ id, ...PDF_ENGINES[id], bin: undefined, available: engineAvailable(id) }))
 }
 
-/** Effective engine: the requested one (if available) or the first available in accessibility order */
-export function resolveEngine(requested) {
+/** Throws when the installed a11y-pdf is too old for `features` */
+function checkA11yPdfVersion(features) {
+  const missing = features.filter(f => !a11yPdfHelp.includes(FEATURES[f].flag))
+  if (missing.length) throw httpErr(501, `The installed a11y-pdf is too old for ${missing.map(f => FEATURES[f].label).join(', ')}: install 0.3.0 or later`)
+}
+
+/**
+ * Effective engine: the requested one (if available) or the first available in accessibility order.
+ * `features` (requiredFeatures): only engines that have them count, so nothing the document asks for is
+ * dropped in silence; a requested engine without them is an error.
+ */
+export function resolveEngine(requested, features = []) {
   const want = String(requested || process.env.TEMPLAITOR_PDF_ENGINE || 'auto').toLowerCase()
   if (want !== 'auto') {
     if (!PDF_ENGINES[want]) throw httpErr(400, `Unknown PDF engine: ${want} (use ${ENGINE_ORDER.join(', ')} or auto)`)
+    const missing = features.filter(f => !supports(want, [f]))
+    if (missing.length) {
+      const able = ENGINE_ORDER.filter(id => supports(id, features))
+      throw httpErr(400, `The ${PDF_ENGINES[want].label} engine does not write ${missing.map(f => FEATURES[f].label).join(', ')}: use ${able.join(' or ')} (pdf.engine)`)
+    }
     if (!engineAvailable(want)) throw httpErr(501, `The ${PDF_ENGINES[want].label} engine is not installed: ${PDF_ENGINES[want].install}`)
+    if (want === 'a11y-pdf') checkA11yPdfVersion(features)
     return want
   }
-  const found = ENGINE_ORDER.find(engineAvailable)
-  if (!found) throw httpErr(501, `No PDF engine is installed. Recommended (PDF/UA): ${PDF_ENGINES.weasyprint.install}`)
+  const able = ENGINE_ORDER.filter(id => supports(id, features))
+  const found = able.find(engineAvailable)
+  if (!found) {
+    throw httpErr(501, features.length
+      ? `No installed PDF engine writes ${features.map(f => FEATURES[f].label).join(', ')}. Install ${able.map(id => `${PDF_ENGINES[id].label}: ${PDF_ENGINES[id].install}`).join(' · ')}`
+      : `No PDF engine is installed. Recommended (PDF/UA): ${PDF_ENGINES.weasyprint.install}`)
+  }
+  if (found === 'a11y-pdf') checkA11yPdfVersion(features)
   return found
 }
 
-/** Per-engine options for the backend (written to <name>.<locale>.pdf.json) */
+/** Arguments of `a11y-pdf render` for the options of a document */
+function a11yPdfArgs(opts = {}) {
+  return ['--allow-inaccessible', '--format', 'json', ...(opts.pdfa ? ['--pdf-a', opts.pdfa] : []), ...(opts.fillable ? ['--fillable-forms'] : [])]
+}
+
+/** Per-engine options for the backend (written to <name>.<locale>.pdf.json): the engines that write all the document asks for */
 export function engineOptions(opts) {
-  return {
+  const all = {
     weasyprint: { args: ['--pdf-variant', 'pdf/ua-1'] },
     prince: { args: ['--pdf-profile=PDF/UA-1'] },
-    'a11y-pdf': { args: ['render', '--allow-inaccessible', '--format', 'json'] },
+    'a11y-pdf': { args: ['render', ...a11yPdfArgs(opts)] },
     chromium: chromiumPdfOptions(opts),
   }
+  const features = requiredFeatures(opts)
+  return Object.fromEntries(Object.entries(all).filter(([id]) => supports(id, features)))
 }
 
 /** Options for Chromium page.pdf() (header/footer come from CSS @page: requires Chromium ≥ 131) */
@@ -262,7 +358,8 @@ export function chromiumPdfOptions(opts) {
  * that did not load).
  */
 export async function renderPdf(html, opts, { staticDir, engine } = {}) {
-  const id = resolveEngine(engine ?? opts.engine)
+  if (opts.pdfa && !PDFA_LEVELS.includes(opts.pdfa)) throw httpErr(400, pdfOptionProblems({ ...opts, attachments: [] })[0])
+  const id = resolveEngine(engine ?? opts.engine, requiredFeatures(opts))
   if (sandbox && id === 'prince') throw httpErr(501, 'Prince cannot be restricted to the static directory: use WeasyPrint, a11y-pdf or Chromium in the hosted service')
   // a11y-pdf never reads the network, and the sandbox lets no engine read it: web fonts are embedded first.
   // In the sandbox the hosts come from the service configuration, never from a project's.
@@ -272,7 +369,7 @@ export async function renderPdf(html, opts, { staticDir, engine } = {}) {
     ;({ html, notes } = await embedWebFonts(html, { hosts, fetch: fontFetch }))
   }
   if (id === 'a11y-pdf') {
-    const out = await renderA11yPdf(html, { staticDir })
+    const out = await renderA11yPdf(html, opts, { staticDir })
     return { ...out, notes: [...notes, ...out.notes], engine: id }
   }
   const pdf = id === 'chromium'
@@ -384,7 +481,7 @@ async function renderCli(id, html, { staticDir }) {
  * prints a JSON report. It never fetches network URLs; in the hosted service `--root` keeps it inside the
  * static directory, like the WeasyPrint sandbox.
  */
-async function renderA11yPdf(html, { staticDir }) {
+async function renderA11yPdf(html, opts, { staticDir }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-pdf-'))
   try {
     const input = path.join(dir, 'document.html')
@@ -392,15 +489,17 @@ async function renderA11yPdf(html, { staticDir }) {
     const local = staticDir ? html.replace(/(["'(])\/static\//g, `$1${pathToFileUrl(staticDir)}/`) : html
     fs.writeFileSync(input, local)
     const base = staticDir || dir
-    const args = ['render', input, '--output', output, '--allow-inaccessible', '--format', 'json', '--base', base]
+    const args = ['render', input, '--output', output, ...a11yPdfArgs(opts), '--base', base]
     // nothing outside the static directory (or the temporary one) loads
     if (sandbox) args.push('--root', staticDir ? fs.realpathSync(staticDir) : dir)
     const { code, stdout, stderr } = await run(PDF_ENGINES['a11y-pdf'].bin(), args, 120000)
+    let report = {}
+    try { report = JSON.parse(stdout) } catch {}
+    // a file that cannot be the PDF/A asked for is not written
+    if (code === 1 && report.archival_issues?.length) throw httpErr(422, `The document cannot be PDF/A-${opts.pdfa}: ${report.archival_issues.join(' · ')}`)
     if ((code !== 0 && code !== 1) || !fs.existsSync(output)) {
       throw httpErr(500, `a11y-pdf failed (${code}): ${stderr.split('\n').filter(l => l.trim()).slice(-3).join(' ').trim()}`)
     }
-    let report = {}
-    try { report = JSON.parse(stdout) } catch {}
     return { pdf: fs.readFileSync(output), notes: a11yPdfNotes(report) }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
@@ -417,6 +516,8 @@ export function a11yPdfNotes(report = {}) {
     ...(report.unloaded_stylesheets || []).map(u => `a11y-pdf: style sheet not loaded: ${shorten(u)}`),
     ...(report.unloaded_images || []).map(u => `a11y-pdf: image not loaded: ${shorten(u)}`),
     ...(report.unloaded_fonts || []).map(f => `a11y-pdf: font not loaded: ${shorten(f.url)} (${f.reason})`),
+    ...(report.unloaded_attachments || []).map(u => `a11y-pdf: attachment not loaded: ${shorten(u)}`),
+    ...(report.unfillable || []).map(r => `a11y-pdf: not fillable: ${r}`),
   ])]
 }
 
@@ -492,7 +593,7 @@ export function run(cmd, args, timeout = 60000) {
 }
 
 function pathToFileUrl(p) {
-  return `file://${path.resolve(p).split(path.sep).map(encodeURIComponent).join('/')}`
+  return pathToFileURL(path.resolve(p)).href
 }
 
 function mimeOf(file) {

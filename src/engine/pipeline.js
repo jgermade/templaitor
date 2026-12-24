@@ -6,7 +6,7 @@ import mjml2html from 'mjml'
 import { convert as htmlToText } from 'html-to-text'
 import { parseFrontmatter, resolveImports, applyLayout, expandImport, wrapFragment, readLayoutFile, layoutFormat } from './resolver.js'
 import { applyParams } from '../shared/imports.js'
-import { isPdf, pdfOptions, injectPrintCss, engineOptions, renderPdf } from './pdf.js'
+import { isPdf, pdfOptions, pdfOptionProblems, requiredFeatures, injectPrintCss, engineOptions, renderPdf } from './pdf.js'
 import { validatePdf } from './validate.js'
 import { fontHosts } from './web-fonts.js'
 import { accessibilityReport, imagesWithoutAlt } from './a11y.js'
@@ -123,6 +123,7 @@ export async function compileSource(project, { mjml, i18n = {}, links = {}, lang
   if (pdf) {
     pdf.engine = pdf.engine || project.config.pdf?.engine || null
     pdf.fontHosts = fontHosts(project.config.pdf?.fontHosts)
+    for (const problem of pdfOptionProblems(pdf, { staticDir: project.staticDir })) warn(problem)
     html = injectPrintCss(html, pdf, { title: subjectRaw })
   }
   // document title (read by screen readers and used as the PDF title)
@@ -207,8 +208,9 @@ export async function compileTemplate(project, id, { log = console.log, samplePd
       fs.writeFileSync(`${base}.pdf.json`, `${JSON.stringify({
         title: r.subject,
         engine: r.pdf.engine || 'auto',
-        recommended: 'weasyprint',
+        recommended: Object.keys(engineOptions(r.pdf))[0],
         page: { size: r.pdf.size, landscape: r.pdf.landscape, margin: r.pdf.margin },
+        ...(requiredFeatures(r.pdf).length ? { pdfa: r.pdf.pdfa, fillable: r.pdf.fillable, attachments: r.pdf.attachments } : {}),
         engines: engineOptions(r.pdf),
       }, null, 2)}\n`)
       files.push(`${base}.pdf.json`)
