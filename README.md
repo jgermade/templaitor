@@ -837,13 +837,13 @@ examples/demo/             demo project (starter of new applications)
   shims (`editor/demo/shims`: an in-memory `fs` persisted to IndexedDB, `mjml-browser`, the browser build of
   nunjucks), `fetch('/api/…')` is answered by the same route table as the server (`createRoutes`), versions are
   kept in the browser, and `/static/` images become `data:` URLs. It starts from `examples/demo`; "Reset demo"
-  restores it. PDFs cannot be rendered in the browser, so `npm run build:demo` also runs
-  `scripts/build-demo-pdfs.mjs`: every PDF template (each language) and every PDF attachment of the emails,
-  rendered with WeasyPrint and validated with veraPDF when available, into `dist/demo/pdfs/` with a
-  `manifest.json`. The demo serves them for `/api/pdf`, `/api/attachment` and `/api/pdf/validate`: the exact
-  PDF when the draft is unchanged (sha256 of mjml, yml and data), otherwise the starter's PDF with a note that
-  the edits are not in it. Without a PDF engine the script warns and the demo answers `501` (CI uses
-  `--strict`). Sending email and remote attachments need a server and answer `501`.
+  restores it. PDFs and attached documents are rendered and validated in the browser with
+  [a11y-pdf](https://github.com/jgermade/a11y-pdf) compiled to WebAssembly: the `child_process` shim runs the
+  `a11y-pdf` command (`editor/demo/a11y-pdf`), so the engine uses it as it uses the native binary. It runs in a
+  worker, and its modules and fonts load with the first PDF. `scripts/a11y-pdf-wasm.sh` builds them into
+  `vendor/a11y-pdf` from the commit it names (or from a checkout, `A11Y_PDF_DIR=…`); it needs Rust and clang.
+  Without them the demo has no PDF engine, and in CI the build fails. Sending email needs a server and
+  answers `501`; remote attachments load only from hosts that allow it (CORS).
 - **`build.yml`** (push to `main`, pull requests, manual, reusable): installs dependencies, installs
   WeasyPrint, veraPDF and a11y-pdf (the version the `Dockerfile` pins) so the tests render the demo PDF with
   every engine and validate it against PDF/UA-1, runs the tests, builds the
