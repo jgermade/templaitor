@@ -74,12 +74,10 @@ test('demo a11y-pdf: version, help, arguments and exit codes of `render`', async
   }
 })
 
-const vendor = path.resolve(import.meta.dirname, '../vendor/a11y-pdf')
-test('demo a11y-pdf: the WebAssembly packages render and check a PDF/UA-1 document', { skip: !fs.existsSync(vendor) && 'vendor/a11y-pdf is missing (scripts/a11y-pdf-wasm.sh)' }, async (t) => {
+test('demo a11y-pdf: the WebAssembly packages render and check a PDF/UA-1 document', async (t) => {
   const at = workspace(t)
-  const load = (f) => import(new URL(`../vendor/a11y-pdf/${f}`, import.meta.url))
-  const [{ createRenderer }, { check }, { version }] = await Promise.all([load('render-wasm/index.js'), load('checker/index.js'), load('version.js')])
-  const cli = createCli({ version, check, render: (await createRenderer()).render })
+  const [{ createRenderer }, { check }] = await Promise.all([import('@a11y-pdf/render-wasm'), import('@a11y-pdf/checker')])
+  const cli = createCli({ version: '0', check, render: (await createRenderer()).render })
   fs.writeFileSync(at('in.html'), '<!doctype html><html lang="en"><title>T</title><h1>Hello</h1><p>Text</p></html>')
   const r = await cli.run(['render', at('in.html'), '--output', at('out.pdf'), '--format', 'json'])
   assert.equal(r.code, 0, r.stderr || r.stdout)

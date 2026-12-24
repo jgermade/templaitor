@@ -141,7 +141,7 @@ new applications in the hosted service.
 ### Use it as a library (the engine of another project)
 
 ```bash
-npm install github:jgermade/templaitor        # or a release tarball / registry version
+npm install templaitor
 ```
 
 ```js
@@ -929,9 +929,8 @@ cosign verify ghcr.io/jgermade/templaitor:latest \
   restores it. PDFs and attached documents are rendered and validated in the browser with
   [a11y-pdf](https://github.com/jgermade/a11y-pdf) compiled to WebAssembly: the `child_process` shim runs the
   `a11y-pdf` command (`editor/demo/a11y-pdf`), so the engine uses it as it uses the native binary. It runs in a
-  worker, and its modules and fonts load with the first PDF. `scripts/a11y-pdf-wasm.sh` builds them into
-  `vendor/a11y-pdf` from the commit it names (or from a checkout, `A11Y_PDF_DIR=…`); it needs Rust and clang.
-  Without them the demo has no PDF engine, and in CI the build fails. Sending email needs a server and
+  worker, and its modules and fonts load with the first PDF. They come from npm (`@a11y-pdf/render-wasm` and
+  `@a11y-pdf/checker`, development dependencies). Sending email needs a server and
   answers `501`; remote attachments load only from hosts that allow it (CORS).
 - **`build.yml`** (push to `main`, pull requests, manual, reusable): installs dependencies, installs
   WeasyPrint, veraPDF and a11y-pdf (the version the `Dockerfile` pins) so the tests render the demo PDF with
@@ -943,10 +942,13 @@ cosign verify ghcr.io/jgermade/templaitor:latest \
   PDF rendered and validated with a11y-pdf).
 - **`release.yml`** (manual, input `version`: `patch` · `minor` · `major`): computes the next version,
   runs `build.yml` with it, commits the version bump, tags `vX.Y.Z`, creates the GitHub release with the
-  build attached, pushes the Docker image to `ghcr.io/jgermade/templaitor` (`X.Y.Z`, `X.Y`, `latest`;
+  build attached, sends the npm package to npm, pushes the Docker image to `ghcr.io/jgermade/templaitor` (`X.Y.Z`, `X.Y`, `latest`;
   amd64 + arm64), signed with cosign, and the chart to `oci://ghcr.io/jgermade/charts/templaitor`, and deploys the site
   (with `setup.sh`) to GitHub Pages.
-  Requires *Settings → Pages → Source: GitHub Actions*, permission for the workflow to push the version
+  The npm version is staged: it is public when a maintainer approves it on npm (*Staged Packages*, or
+  `npm stage approve <id>`).
+  Requires `release.yml` as the trusted publisher of the package (npm: *Settings → Trusted publishing*, allowing
+  only `npm stage publish`; there is no npm token), *Settings → Pages → Source: GitHub Actions*, permission for the workflow to push the version
   commit and tag to the branch it runs on, and — after the first release — the `templaitor` and
   `charts/templaitor` packages set to **public** in GitHub (*Packages → Package settings*) so they can be
   pulled without logging in.

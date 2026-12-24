@@ -38,8 +38,8 @@ function call(type, input, { fetch, ...options }) {
   })
 }
 
-/** The backend of cli.js, or null when the demo was built without the WebAssembly packages */
-export const backend = version && {
+/** The backend of cli.js */
+export const backend = {
   version,
   render: (html, options) => call('render', html, options),
   check: (pdf, options) => call('check', pdf, options),

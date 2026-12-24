@@ -111,7 +111,6 @@ helm:
 
 # GitHub Pages → dist/site: landing page, API reference (/api/) and the in-browser editor demo (/demo/)
 site: node_modules
-	scripts/a11y-pdf-wasm.sh
 	npm run build:demo
 	node scripts/build-site.mjs --strict
 
