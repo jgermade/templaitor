@@ -74,16 +74,6 @@ jobs:
           sudo install -m 0755 "/tmp/${name}/a11y-pdf" /usr/local/bin/a11y-pdf
           a11y-pdf --version
 
-      # a11y-pdf as WebAssembly: the demo renders and validates its PDFs with it, in the browser. Compiling it takes
-      # some minutes, so it is kept until the script (which names the a11y-pdf commit) changes.
-      - uses: actions/cache@v4
-        with:
-          path: vendor/a11y-pdf
-          key: a11y-pdf-wasm-${{ hashFiles('scripts/a11y-pdf-wasm.sh') }}
-
-      - name: Build a11y-pdf for the browser demo
-        run: scripts/a11y-pdf-wasm.sh
-
       - name: Test
         run: npm test
         env:
