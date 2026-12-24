@@ -961,6 +961,10 @@ cosign verify ghcr.io/jgermade/templaitor:latest \
 
 Project plan: [`ROADMAP/`](ROADMAP/) · project memory: [`RECORD/`](RECORD/) · conventions: [`AGENTS.md`](AGENTS.md).
 
+## License
+
+[MIT](LICENSE).
+
 # Todos
 
 - [ ] doomus-rs integration: replace `emails/_engine` with `templaitor compile` and read `*.subject.txt` in the backend.

@@ -62,7 +62,7 @@ try {
   // ── platform-independent app tree (no native modules: node:sqlite is built in, pg is pure JS) ──
   const app = path.join(work, 'app')
   fs.mkdirSync(app)
-  for (const f of ['bin', 'src', 'assets', 'examples/demo', 'dist/editor', 'package.json', 'package-lock.json', 'README.md']) {
+  for (const f of ['bin', 'src', 'assets', 'examples/demo', 'dist/editor', 'package.json', 'package-lock.json', 'README.md', 'LICENSE']) {
     // compiled output of the demo project is not shipped
     fs.cpSync(path.join(root, f), path.join(app, f), { recursive: true, filter: src => path.relative(root, src) !== path.join('examples/demo/dist') })
   }
