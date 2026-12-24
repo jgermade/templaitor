@@ -213,6 +213,14 @@ export const MIGRATIONS = [
   );
   ALTER TABLE messages ADD COLUMN api_client_id TEXT;
   `,
+
+  // to recognise a passkey: who keeps it, whether it is synced (NULL: not known) and where it was created
+  () => `
+  ALTER TABLE passkeys ADD COLUMN aaguid TEXT;
+  ALTER TABLE passkeys ADD COLUMN synced INTEGER;
+  ALTER TABLE passkeys ADD COLUMN browser TEXT;
+  ALTER TABLE passkeys ADD COLUMN os TEXT;
+  `,
 ]
 
 /** Applies the pending migrations (each one in a transaction) */

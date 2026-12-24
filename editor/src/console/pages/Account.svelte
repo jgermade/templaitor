@@ -27,10 +27,14 @@
       notice = 'Name saved'
     })
   }
-  const guessDevice = () => {
-    const ua = navigator.userAgent
-    return /iPhone|iPad/.test(ua) ? 'iPhone / iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Passkey'
-  }
+  // the name of a new passkey is its provider, or the system: not repeated until it is renamed
+  const details = (p) => [
+    p.provider,
+    p.browser && p.os ? `${p.browser} on ${p.os}` : p.browser || p.os,
+    p.synced === null ? null : p.synced ? 'synced' : 'not synced',
+    `added ${when(p.created_at)}`,
+    p.last_used_at && `used ${when(p.last_used_at)}`,
+  ].filter(d => d && d !== p.name).join(' · ')
   const addPasskey = () => run(async () => {
     const { startRegistration } = await import('@simplewebauthn/browser')
     const { options, challengeId } = await svc.post('/auth/passkeys/register/options')
@@ -38,7 +42,7 @@
     try { response = await startRegistration({ optionsJSON: options }) } catch (e) {
       throw new Error(e.name === 'NotAllowedError' ? 'Passkey creation was cancelled' : e.message)
     }
-    await svc.post('/auth/passkeys/register', { challengeId, response, name: guessDevice() })
+    await svc.post('/auth/passkeys/register', { challengeId, response })
     passkeys = await svc.get('/auth/passkeys')
     notice = 'Passkey added'
   })
@@ -69,7 +73,7 @@
 <p class="muted small">Sign in with your fingerprint, face or device PIN instead of an email code.</p>
 <ul class="list">
   {#each passkeys as p (p.id)}
-    <li><span><Icon name="key" size={13} /> {p.name} <span class="muted">· added {when(p.created_at)}{p.last_used_at ? ` · used ${when(p.last_used_at)}` : ''}</span></span>
+    <li><span><Icon name="key" size={13} /> {p.name}<br><span class="muted small">{details(p)}</span></span>
       <span><button class="ghost" onclick={() => renamePasskey(p)} aria-label={`Rename ${p.name}`}>Rename</button><button class="ghost danger" onclick={() => removePasskey(p)} aria-label={`Remove ${p.name}`}>Remove</button></span>
     </li>
   {:else}<li class="muted">No passkeys yet</li>{/each}
