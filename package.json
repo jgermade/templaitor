@@ -1,6 +1,6 @@
 {
   "name": "templaitor",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Generic MJML template editor with Jinja2 or Django output, WYSIWYG editing, reusable components and accessible PDFs",
   "keywords": [
     "mjml",
