@@ -103,7 +103,9 @@ export function createAuth({ config, repo, mailer }) {
         userDisplayName: user.name || user.email,
         attestationType: 'none',
         excludeCredentials: (await repo.passkeysOf(user.id)).map(p => ({ id: p.credential_id, transports: p.transports })),
-        authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
+        // a passkey is the whole sign-in, so it always asks for the fingerprint, the face or the PIN; the checks of
+        // the response require it too (with 'preferred' some password managers skip it and are then refused)
+        authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
       })
       const challengeId = await repo.createChallenge({ challenge: options.challenge, userId: user.id, kind: 'register' })
       return { options, challengeId }
@@ -140,7 +142,7 @@ export function createAuth({ config, repo, mailer }) {
       if (!ipLimiter.allow(`pk:${clientIp(req)}`)) throw httpError(429, 'Too many attempts; try again later')
       const { generateAuthenticationOptions } = await loadWebauthn()
       // discoverable credentials: the browser offers the passkeys it has for this site
-      const options = await generateAuthenticationOptions({ rpID: config.rpId, userVerification: 'preferred' })
+      const options = await generateAuthenticationOptions({ rpID: config.rpId, userVerification: 'required' })
       const id = await repo.createChallenge({ challenge: options.challenge, kind: 'login' })
       appendCookie(res, serializeCookie(CHALLENGE_COOKIE, id, { ...cookieOpts, maxAge: 5 * 60e3 }))
       return { options }
