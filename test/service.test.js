@@ -895,6 +895,10 @@ for (const [driver, pgUrl] of DRIVERS) test(`service (${driver}): setup mode —
     // the owner is signed in; the SMTP is the system SMTP (password encrypted at rest)
     const s = (await c.get('/auth/session')).data
     assert.equal(s.user.email, 'boss@example.com')
+    // password managers list a passkey with the service and the email
+    const passkey = await c.post('/auth/passkeys/register/options', {})
+    assert.equal(passkey.status, 200, JSON.stringify(passkey.data))
+    assert.equal(passkey.data.options.user.name, 'templaitor:boss@example.com')
     assert.equal((await svc.service.repo.owner()).email, 'boss@example.com')
     const stored = await svc.service.repo.setting('smtp')
     assert.equal(stored.host, 'smtp.example.com')

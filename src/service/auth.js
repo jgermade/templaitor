@@ -97,7 +97,8 @@ export function createAuth({ config, repo, mailer }) {
         rpName: config.appName,
         rpID: config.rpId,
         userID: new TextEncoder().encode(user.id),
-        userName: user.email,
+        // what password managers list: the service too, to tell it from the other passkeys of that email
+        userName: `${config.appName}:${user.email}`,
         userDisplayName: user.name || user.email,
         attestationType: 'none',
         excludeCredentials: (await repo.passkeysOf(user.id)).map(p => ({ id: p.credential_id, transports: p.transports })),
