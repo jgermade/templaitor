@@ -1,7 +1,8 @@
 # Manual release: bumps the version, runs build.yml, creates the GitHub release with the build attached
 # (npm package, editor zip, binary bundles, Helm chart), publishes the Docker image
-# (ghcr.io/<owner>/templaitor) and the Helm chart (oci://ghcr.io/<owner>/charts/templaitor), and deploys
-# the landing page with setup.sh to GitHub Pages (pages.yml).
+# (ghcr.io/<owner>/templaitor), signed with cosign (keyless), and the Helm chart (oci://ghcr.io/<owner>/charts/templaitor), and deploys
+# the landing page with setup.sh to GitHub Pages (pages.yml). With the repository variable DEPLOYMATIC_URL set,
+# it ends by asking that deploymatic server to deploy the version.
 #
 # Requirements: Settings → Pages → Source: "GitHub Actions"; the workflow must be allowed to push
 # the version bump commit and tag to the branch it runs on.
@@ -96,6 +97,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # keyless signature of the image
+    env:
+      COSIGN_VERSION: v3.1.6
     steps:
       - uses: actions/checkout@v4
         with:
@@ -129,7 +133,8 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=v${{ needs.version.outputs.version }}
             type=raw,value=latest
 
-      - uses: docker/build-push-action@v6
+      - id: push
+        uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -138,6 +143,24 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # built from the pinned version: the Go checksum database verifies the source
+      - name: Install cosign
+        run: |
+          GOBIN="${RUNNER_TEMP}/bin" go install "github.com/sigstore/cosign/v3/cmd/cosign@${COSIGN_VERSION}"
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+
+      # by digest, never by tag; the identity is this workflow (the certificate says so)
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}"
+          cosign sign --yes "$image"
+          cosign verify "$image" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "Image: \`${image}\`" >> "$GITHUB_STEP_SUMMARY"
 
   # the chart is taken from the release assets: chart.yml can also republish it by hand
   helm:
@@ -158,3 +181,23 @@ jobs:
       id-token: write
     with:
       version: ${{ needs.version.outputs.version }}
+
+  # Off until the repository variable DEPLOYMATIC_URL exists (README, "Automatic deploys")
+  deploy:
+    if: vars.DEPLOYMATIC_URL != ''
+    needs: [version, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # who asks for the deploy: no secret to keep
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.version.outputs.version }}
+
+      - name: Deploy with deploymatic
+        env:
+          DEPLOYMATIC_URL: ${{ vars.DEPLOYMATIC_URL }}
+        run: scripts/request-deploy.sh "${{ needs.version.outputs.version }}"
