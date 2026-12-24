@@ -2,6 +2,7 @@
 import { hashToken, randomToken, otpCode, safeEqual } from './crypto.js'
 import { httpError, parseCookies, serializeCookie, rateLimiter } from './http.js'
 import { normEmail } from './repo.js'
+import { deviceOf, passkeyProvider } from './passkeys.js'
 
 export const SESSION_COOKIE = 'tpl_session'
 const CHALLENGE_COOKIE = 'tpl_challenge'
@@ -97,7 +98,8 @@ export function createAuth({ config, repo, mailer }) {
         rpName: config.appName,
         rpID: config.rpId,
         userID: new TextEncoder().encode(user.id),
-        userName: user.email,
+        // what password managers list: the service too, to tell it from the other passkeys of that email
+        userName: `${config.appName}:${user.email}`,
         userDisplayName: user.name || user.email,
         attestationType: 'none',
         excludeCredentials: (await repo.passkeysOf(user.id)).map(p => ({ id: p.credential_id, transports: p.transports })),
@@ -107,7 +109,7 @@ export function createAuth({ config, repo, mailer }) {
       return { options, challengeId }
     },
 
-    async passkeyRegisterVerify(user, { challengeId, response, name }) {
+    async passkeyRegisterVerify(req, user, { challengeId, response, name }) {
       const { verifyRegistrationResponse } = await loadWebauthn()
       const ch = await repo.takeChallenge(challengeId, 'register')
       if (!ch || ch.user_id !== user.id) throw httpError(400, 'The passkey request expired; try again')
@@ -118,14 +120,18 @@ export function createAuth({ config, repo, mailer }) {
         throw httpError(400, `Passkey not valid: ${e.message}`)
       }
       if (!v.verified) throw httpError(400, 'Passkey not verified')
-      const c = v.registrationInfo.credential
+      const { credential: c, aaguid, credentialBackedUp } = v.registrationInfo
+      const device = deviceOf(req.headers['user-agent'])
       await repo.addPasskey({
         userId: user.id,
         credentialId: c.id,
         publicKey: Buffer.from(c.publicKey).toString('base64url'),
         counter: c.counter,
         transports: c.transports || response.response?.transports || [],
-        name: String(name || '').slice(0, 60) || 'Passkey',
+        name: String(name || '').slice(0, 60) || passkeyProvider(aaguid) || device.os || 'Passkey',
+        aaguid,
+        synced: credentialBackedUp,
+        ...device,
       })
       return { ok: true }
     },
@@ -160,14 +166,17 @@ export function createAuth({ config, repo, mailer }) {
         throw httpError(400, `Passkey not valid: ${e.message}`)
       }
       if (!v.verified) throw httpError(400, 'Passkey not verified')
-      await repo.usePasskey(pk.id, v.authenticationInfo.newCounter)
+      await repo.usePasskey(pk.id, { counter: v.authenticationInfo.newCounter, synced: v.authenticationInfo.credentialBackedUp })
       const user = await repo.userById(pk.user_id)
       await repo.acceptInvitations(user)
       await startSession(req, res, user)
       return { ok: true }
     },
 
-    passkeys: async (user) => (await repo.passkeysOf(user.id)).map(p => ({ id: p.id, name: p.name, created_at: p.created_at, last_used_at: p.last_used_at })),
+    passkeys: async (user) => (await repo.passkeysOf(user.id)).map(p => ({
+      id: p.id, name: p.name, created_at: p.created_at, last_used_at: p.last_used_at,
+      provider: passkeyProvider(p.aaguid), browser: p.browser, os: p.os, synced: p.synced == null ? null : !!p.synced,
+    })),
   }
 }
 

@@ -158,6 +158,24 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal((await c.get('/auth/session')).data.user, null)
   })
 
+  test(`service (${driver}): the list of passkeys says who keeps each one and where it was created`, async () => {
+    const { repo } = svc.service
+    const c = client(svc)
+    await c.login('keys@example.com')
+    const { id: userId } = await repo.userByEmail('keys@example.com')
+    await repo.addPasskey({ userId, credentialId: 'c1', publicKey: 'k', counter: 0, name: 'Mine', aaguid: 'ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4', synced: true, browser: 'Chrome', os: 'Mac' })
+    await repo.addPasskey({ userId, credentialId: 'c2', publicKey: 'k', counter: 0 }) // as those created before 0.3.3
+    const list = async () => Object.fromEntries((await c.get('/auth/passkeys')).data.map(({ id, created_at, ...p }) => [p.name, p]))
+    assert.deepEqual(await list(), {
+      Mine: { name: 'Mine', last_used_at: null, provider: 'Google Password Manager', browser: 'Chrome', os: 'Mac', synced: true },
+      Passkey: { name: 'Passkey', last_used_at: null, provider: null, browser: null, os: null, synced: null },
+    })
+    await repo.usePasskey((await repo.passkeyByCredentialId('c2')).id, { counter: 1, synced: false })
+    const { Passkey: used } = await list()
+    assert.equal(used.synced, false, 'known from the first sign-in')
+    assert.equal(typeof used.last_used_at, 'number')
+  })
+
   test(`service (${driver}): applications, app-scoped editor, roles and CSRF`, async () => {
     const ada = client(svc)
     await ada.login('ada@example.com')
@@ -895,6 +913,10 @@ for (const [driver, pgUrl] of DRIVERS) test(`service (${driver}): setup mode —
     // the owner is signed in; the SMTP is the system SMTP (password encrypted at rest)
     const s = (await c.get('/auth/session')).data
     assert.equal(s.user.email, 'boss@example.com')
+    // password managers list a passkey with the service and the email
+    const passkey = await c.post('/auth/passkeys/register/options', {})
+    assert.equal(passkey.status, 200, JSON.stringify(passkey.data))
+    assert.equal(passkey.data.options.user.name, 'templaitor:boss@example.com')
     assert.equal((await svc.service.repo.owner()).email, 'boss@example.com')
     const stored = await svc.service.repo.setting('smtp')
     assert.equal(stored.host, 'smtp.example.com')

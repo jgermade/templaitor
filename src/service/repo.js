@@ -87,10 +87,10 @@ export function createRepo(db) {
     },
     passkeysOf: async (userId) => (await db.all('SELECT * FROM passkeys WHERE user_id = ? ORDER BY created_at', userId)).map(parsePasskey),
     passkeyByCredentialId: async (cid) => parsePasskey(await db.get('SELECT * FROM passkeys WHERE credential_id = ?', String(cid ?? ''))),
-    addPasskey: ({ userId, credentialId, publicKey, counter, transports, name }) => db.run(
-      'INSERT INTO passkeys (id, user_id, credential_id, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      randomId(), userId, credentialId, publicKey, counter, JSON.stringify(transports || []), name || 'Passkey', now()),
-    usePasskey: (id, counter) => db.run('UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?', counter, now(), id),
+    addPasskey: ({ userId, credentialId, publicKey, counter, transports, name, aaguid, synced, browser, os }) => db.run(
+      'INSERT INTO passkeys (id, user_id, credential_id, public_key, counter, transports, name, aaguid, synced, browser, os, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      randomId(), userId, credentialId, publicKey, counter, JSON.stringify(transports || []), name || 'Passkey', aaguid ?? null, synced == null ? null : Number(synced), browser ?? null, os ?? null, now()),
+    usePasskey: (id, { counter, synced }) => db.run('UPDATE passkeys SET counter = ?, synced = ?, last_used_at = ? WHERE id = ?', counter, Number(synced), now(), id),
     renamePasskey: (userId, id, name) => db.run('UPDATE passkeys SET name = ? WHERE id = ? AND user_id = ?', name, id, userId),
     deletePasskey: (userId, id) => db.run('DELETE FROM passkeys WHERE id = ? AND user_id = ?', id, userId),
 

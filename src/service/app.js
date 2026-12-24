@@ -205,7 +205,7 @@ export async function createService(config, { transportFactory, mailTransportFac
     ['POST', '/auth/passkeys/login', async (ctx) => auth.passkeyLoginVerify(ctx.req, ctx.res, ctx.body)],
     ['GET', '/auth/passkeys', async (ctx) => auth.passkeys(requireUser(ctx))],
     ['POST', '/auth/passkeys/register/options', async (ctx) => auth.passkeyRegisterOptions(requireUser(ctx))],
-    ['POST', '/auth/passkeys/register', async (ctx) => auth.passkeyRegisterVerify(requireUser(ctx), ctx.body)],
+    ['POST', '/auth/passkeys/register', async (ctx) => auth.passkeyRegisterVerify(ctx.req, requireUser(ctx), ctx.body)],
     ['PATCH', '/auth/passkeys/:id', async (ctx) => { await repo.renamePasskey(requireUser(ctx).id, ctx.params.id, String(ctx.body.name || '').slice(0, 60)); return { ok: true } }],
     ['DELETE', '/auth/passkeys/:id', async (ctx) => { await repo.deletePasskey(requireUser(ctx).id, ctx.params.id); return { ok: true } }],
     ['PATCH', '/auth/me', async (ctx) => { await repo.updateUser(requireUser(ctx).id, { name: String(ctx.body.name || '').trim().slice(0, 80) }); return { ok: true } }],

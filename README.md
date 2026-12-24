@@ -600,7 +600,9 @@ tools do not change: `templaitor editor`, `make up` and `compile` keep working a
   the owner is signed in. Until then only `/setup/`, `/healthz` and the send API (`/v1/*`, so an upgraded
   installation keeps sending) answer. Without a browser (Helm, CI): `owner: ops@example.com` /
   `TEMPLAITOR_OWNER`. An `smtp` in `templaitor.server.yml` / env is used instead of the stored one.
-- **Login** without passwords: a 6-digit **code by email** (10 min, 5 attempts) or a **passkey** (WebAuthn).
+- **Login** without passwords: a 6-digit **code by email** (10 min, 5 attempts) or a **passkey** (WebAuthn),
+  listed in password managers as `templaitor:<email>` (the prefix is `appName`). `/account/` lists
+  them with their provider, the browser and system that created them, and whether they are synced.
   Sessions are `HttpOnly` cookies; cross-site writes are rejected.
 - **Roles**: the **owner** of the instance (exactly one) administers every application, decides who creates
   applications (the owner, by default, or anyone signed in) and can hand the ownership over (also from the
