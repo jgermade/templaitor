@@ -107,6 +107,10 @@ export function createRepo(db) {
     },
     renameApp: (id, name) => db.run('UPDATE apps SET name = ? WHERE id = ?', name, id),
     setAppSmtp: (id, smtp) => db.run('UPDATE apps SET smtp = ? WHERE id = ?', JSON.stringify(smtp || {}), id),
+    setAppBounces: (id, bounces) => db.run("UPDATE apps SET bounces = ?, bounce_state = '{}' WHERE id = ?", JSON.stringify(bounces || {}), id),
+    /** Not when the settings changed during the check */
+    setBounceState: (id, state, bounces) => db.run('UPDATE apps SET bounce_state = ? WHERE id = ? AND bounces = ?', JSON.stringify(state), id, JSON.stringify(bounces)),
+    appsWithBounceMailbox: async () => (await db.all("SELECT * FROM apps WHERE bounces <> '{}' ORDER BY id")).map(parseApp).filter(a => a.bounces.host),
     deleteApp: (id) => db.run('DELETE FROM apps WHERE id = ?', id),
     /** Applications of a user with their role in each: every application for the instance owner (admin) */
     appsOfUser: async (userId) => (await db.all(`SELECT a.*, CASE WHEN u.is_owner = 1 THEN 'admin' ELSE m.role END AS role
@@ -215,6 +219,7 @@ export function createRepo(db) {
     },
     messageByIdempotencyKey: async (appId, key) => parseMessage(await db.get('SELECT * FROM messages WHERE app_id = ? AND idempotency_key = ?', appId, key)),
     message: async (appId, id) => parseMessage(await db.get('SELECT * FROM messages WHERE app_id = ? AND id = ?', appId, id)),
+    messageBySmtpId: async (appId, smtpId) => parseMessage(await db.get('SELECT * FROM messages WHERE app_id = ? AND smtp_message_id = ? LIMIT 1', appId, smtpId)),
     /**
      * Send history, newest first. Filters: `status`, `template`, `q` (part of a recipient's address),
      * `since` / `until` (created_at, ms) and `before` (cursor: the created_at of the last row already shown).
@@ -239,15 +244,15 @@ export function createRepo(db) {
     async messageStats(appId, { since, days }) {
       const rows = await db.all(`SELECT status, (created_at - ?) / 86400000 AS day, COUNT(*) AS n FROM messages
         WHERE app_id = ? AND created_at >= ? GROUP BY status, day`, since, appId, since)
-      const totals = { queued: 0, sending: 0, sent: 0, failed: 0 }
-      const perDay = Array.from({ length: days }, (_, i) => ({ day: since + i * 86400e3, queued: 0, sending: 0, sent: 0, failed: 0 }))
+      const totals = { queued: 0, sending: 0, sent: 0, bounced: 0, failed: 0 }
+      const perDay = Array.from({ length: days }, (_, i) => ({ day: since + i * 86400e3, queued: 0, sending: 0, sent: 0, bounced: 0, failed: 0 }))
       for (const r of rows) {
         const n = Number(r.n)
         totals[r.status] = (totals[r.status] ?? 0) + n
         const d = perDay[Math.floor(Number(r.day))]
         if (d) d[r.status] = (d[r.status] ?? 0) + n
       }
-      const failures = (await db.all("SELECT * FROM messages WHERE app_id = ? AND status = 'failed' AND created_at >= ? ORDER BY created_at DESC LIMIT 5", appId, since)).map(parseMessage)
+      const failures = (await db.all("SELECT * FROM messages WHERE app_id = ? AND status IN ('failed', 'bounced') AND created_at >= ? ORDER BY created_at DESC LIMIT 5", appId, since)).map(parseMessage)
       return { totals, perDay, failures }
     },
     /** A failed message goes back to the queue with a fresh count of attempts (not when its content was purged) */
@@ -273,11 +278,26 @@ export function createRepo(db) {
       smtpMessageId, now(), now(), id),
     markRetry: (id, error, nextAt) => db.run("UPDATE messages SET status = 'queued', last_error = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?", error, nextAt, now(), id),
     markFailed: (id, error) => db.run("UPDATE messages SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?", error, now(), id),
+    /** A message that left but did not reach some recipient (a failed one stays failed) */
+    markBounced: (id) => db.run("UPDATE messages SET status = 'bounced', updated_at = ? WHERE id = ? AND status = 'sent'", now(), id),
+
+    // ── Bounces and suppressed addresses ──
+    addBounce: async (b) => (await db.run(`INSERT INTO bounces (message_id, app_id, address, status, reason, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (message_id, address) DO NOTHING`, b.messageId, b.appId, b.address, b.status ?? null, b.reason || '', b.source, now())).changes === 1,
+    bouncesOf: async (messageId) => (await db.all('SELECT * FROM bounces WHERE message_id = ? ORDER BY address', messageId)).map(numbers),
+    suppress: (s) => db.run(`INSERT INTO suppressions (app_id, address, status, reason, message_id, created_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (app_id, address) DO NOTHING`, s.appId, s.address, s.status ?? null, s.reason || '', s.messageId ?? null, now()),
+    /** Newest first; `q`: part of the address */
+    suppressions: async (appId, { limit = 100, q = null } = {}) => (await db.all(`SELECT * FROM suppressions WHERE app_id = ? AND address LIKE ? ESCAPE '\\'
+      ORDER BY created_at DESC, address LIMIT ?`, appId, `%${String(q || '').toLowerCase().replace(/[\\%_]/g, c => `\\${c}`)}%`, Math.min(Number(limit) || 100, 1000))).map(numbers),
+    suppressed: async (appId, addresses) => addresses.length
+      ? (await db.all(`SELECT * FROM suppressions WHERE app_id = ? AND address IN (${addresses.map(() => '?').join(', ')})`, appId, ...addresses)).map(numbers) : [],
+    unsuppress: async (appId, address) => (await db.run('DELETE FROM suppressions WHERE app_id = ? AND address = ?', appId, address)).changes,
     /** Messages left in `sending` by a crash go back to the queue */
     requeueStuck: (olderThanMs) => db.run("UPDATE messages SET status = 'queued', updated_at = ? WHERE status = 'sending' AND updated_at < ?", now(), now() - olderThanMs),
     /** Retention: drops the content (HTML, text, attachments) of finished messages older than `before`; metadata stays */
     purgePayloads: async (before) => (await db.run(`UPDATE messages SET payload = '{"purged":true}', updated_at = ?
-      WHERE status IN ('sent', 'failed') AND created_at < ? AND payload <> '{"purged":true}'`, now(), before)).changes,
+      WHERE status IN ('sent', 'bounced', 'failed') AND created_at < ? AND payload <> '{"purged":true}'`, now(), before)).changes,
 
     // ── Files (db storage driver) ──
     files: (appId) => db.all('SELECT path, hash FROM files WHERE app_id = ?', appId),
@@ -326,7 +346,7 @@ function parseClient(c) {
   return c ? { ...numbers(c), scopes: String(c.scopes || '').split(' ').filter(Boolean), jwks: json(c.jwks, null) } : null
 }
 function parseApp(o) {
-  return o ? { ...numbers(o), smtp: json(o.smtp, {}) } : null
+  return o ? { ...numbers(o), smtp: json(o.smtp, {}), bounces: json(o.bounces, {}), bounceState: json(o.bounce_state, {}) } : null
 }
 function parsePasskey(p) {
   return p ? { ...numbers(p), transports: json(p.transports, []) } : null

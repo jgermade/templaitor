@@ -13,6 +13,7 @@
     { value: '', label: 'All', icon: 'list' },
     { value: 'queued', label: 'Queued', icon: 'refresh' },
     { value: 'sent', label: 'Sent', icon: 'check' },
+    { value: 'bounced', label: 'Bounced', icon: 'undo' },
     { value: 'failed', label: 'Failed', icon: 'alert' },
   ]
   const VIEW_OPTIONS = [
@@ -123,6 +124,12 @@
     {/if}
   </div>
   {#if detail.lastError}<p class="lasterr" role="note"><b>{detail.status === 'failed' ? 'Error' : 'Last error'}:</b> {detail.lastError}</p>{/if}
+  {#if detail.bounces?.length}
+    <section class="lasterr" aria-label="Bounces">
+      <b>Not delivered to:</b>
+      <ul>{#each detail.bounces as b (b.address)}<li><b>{b.address}</b> · {[b.status, b.reason].filter(Boolean).join(' · ') || 'no reason given'} <span class="small">({when(b.at)})</span></li>{/each}</ul>
+    </section>
+  {/if}
   <dl class="detail box">
     <dt>To</dt><dd>{detail.to.join(', ')}</dd>
     {#if detail.cc?.length}<dt>Cc</dt><dd>{detail.cc.join(', ')}</dd>{/if}
@@ -201,7 +208,8 @@
   .view { width: max-content; }
   .back { display: inline-flex; align-items: center; gap: 6px; }
   .detail-head { display: flex; align-items: center; gap: 12px; margin: -6px 0 12px; }
-  .lasterr { background: #fef2f2; border: 1px solid #fecaca; color: #7f1d1d; border-radius: 8px; padding: 8px 12px; overflow-wrap: anywhere; }
+  .lasterr { background: #fef2f2; border: 1px solid #fecaca; color: #7f1d1d; border-radius: 8px; padding: 8px 12px; margin: 0 0 12px; overflow-wrap: anywhere; }
+  .lasterr ul { margin: 4px 0 0; padding-left: 18px; }
   .detail { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; }
   .detail dt { color: #52525b; }
   .detail dd { margin: 0; overflow-wrap: anywhere; }

@@ -1,11 +1,12 @@
 <script>
-  // Admin: the active application (settings, members, SMTP, API access) and, for the owner, the instance
+  // Admin: the active application (settings, members, SMTP, bounces, API access) and, for the owner, the instance
   // (applications, users, system SMTP, who signs up and creates applications, ownership). Section in the hash.
   import { onMount } from 'svelte'
   import { session } from '../../lib/service.svelte.js'
   import AppSettings from '../admin/AppSettings.svelte'
   import Members from '../admin/Members.svelte'
   import Smtp from '../admin/Smtp.svelte'
+  import Bounces from '../admin/Bounces.svelte'
   import ApiAccess from '../admin/ApiAccess.svelte'
   import InstanceApps from '../admin/InstanceApps.svelte'
   import Users from '../admin/Users.svelte'
@@ -19,7 +20,7 @@
       sections: [
         { id: 'application', label: 'Application', component: AppSettings },
         { id: 'members', label: 'Members', component: Members },
-        ...(session.isAdmin ? [{ id: 'smtp', label: 'SMTP', component: Smtp }, { id: 'api', label: 'API access', component: ApiAccess }] : []),
+        ...(session.isAdmin ? [{ id: 'smtp', label: 'SMTP', component: Smtp }, { id: 'bounces', label: 'Bounces', component: Bounces }, { id: 'api', label: 'API access', component: ApiAccess }] : []),
       ],
     },
     session.isOwner && {

@@ -8,6 +8,7 @@ import { createAuth, signupPolicy } from './auth.js'
 import { createMailer } from './mailer.js'
 import { createStorage } from './storage.js'
 import { createWorkspaces } from './workspaces.js'
+import { bareAddress, bounceView, createBounces, enhancedStatus, parseBounce, parseBounceForm, suppressionView } from './bounces.js'
 import { createSender, messageView } from './sender.js'
 import { encrypt, hashToken, randomToken, safeEqual } from './crypto.js'
 import { httpError, readForm, readJson, sendJson } from './http.js'
@@ -29,10 +30,10 @@ const READ_POSTS = new Set(['/api/preview', '/api/pdf', '/api/pdf/validate', '/a
 const APP_CREATION = ['owner', 'anyone']
 /** Who may sign in (instance setting `signup`, default from the configuration) */
 const SIGNUP = ['open', 'invite']
-const MESSAGE_STATUSES = ['queued', 'sending', 'sent', 'failed']
+const MESSAGE_STATUSES = ['queued', 'sending', 'sent', 'bounced', 'failed']
 const DAY = 86400e3
 
-export async function createService(config, { transportFactory, mailTransportFactory, jwksFetch, jwksRefreshMs, log = console.log, editorDist = EDITOR_DIST } = {}) {
+export async function createService(config, { transportFactory, mailTransportFactory, imapFactory, jwksFetch, jwksRefreshMs, log = console.log, editorDist = EDITOR_DIST } = {}) {
   setPdfSandbox(true, { fontHosts: config.pdf?.fontHosts })
   const db = await openDatabase(config.database)
   const repo = createRepo(db)
@@ -44,7 +45,8 @@ export async function createService(config, { transportFactory, mailTransportFac
   const oauth = createOAuth({ config, repo, log, jwksFetch, jwksRefreshMs })
   const storage = createStorage({ config, repo, log })
   const workspaces = createWorkspaces({ config, repo, storage })
-  const sender = createSender({ config, repo, workspaces, transportFactory, log })
+  const bounces = createBounces({ config, repo, imapFactory, log })
+  const sender = createSender({ config, repo, workspaces, bounces, transportFactory, log })
   const origin = new URL(config.baseUrl).origin
 
   // project mode: the application "project" maps the deployed folder; the configured admins administer it
@@ -112,6 +114,18 @@ export async function createService(config, { transportFactory, mailTransportFac
   const smtpView = (app) => {
     const s = app.smtp || {}
     return { host: s.host || '', port: s.port || 587, secure: !!s.secure, user: s.user || '', from: s.from || '', hasPassword: !!s.passEnc }
+  }
+  const bouncesView = (app) => {
+    const s = app.bounces
+    return {
+      address: s.address || '', host: s.host || '', port: s.port || 993, security: s.security || 'tls', user: s.user || '', mailbox: s.mailbox || 'INBOX', hasPassword: !!s.passEnc,
+      checkedAt: app.bounceState.checkedAt ?? null, error: app.bounceState.error ?? null,
+    }
+  }
+  const detailView = async (m) => messageView(m, (await repo.bouncesOf(m.id)).map(bounceView))
+  const allowAgain = async (app, address) => {
+    if (!await repo.unsuppress(app.id, bareAddress(address))) throw httpError(404, 'This address is not suppressed')
+    return { ok: true }
   }
   /** The system SMTP (sign-in codes, invitations): from the configuration (read-only here) or stored at setup */
   const systemSmtpView = async () => {
@@ -383,6 +397,25 @@ export async function createService(config, { transportFactory, mailTransportFac
       return messageView(message)
     }],
 
+    // bounces: the mailbox they arrive at and the addresses that get no more emails
+    ['GET', '/apps/:id/bounces', async (ctx) => bouncesView((await appFor(ctx, ctx.params.id, 'admin')).app)],
+    ['PUT', '/apps/:id/bounces', async (ctx) => {
+      const { app } = await appFor(ctx, ctx.params.id, 'admin')
+      await repo.setAppBounces(app.id, parseBounceForm(config.secret, ctx.body, app.bounces))
+      return bouncesView(await repo.appById(app.id))
+    }],
+    ['POST', '/apps/:id/bounces/check', async (ctx) => {
+      const { app } = await appFor(ctx, ctx.params.id, 'admin')
+      if (!app.bounces.host) throw httpError(409, 'This application has no bounce mailbox')
+      const r = await bounces.check(app)
+      return { ...r, settings: bouncesView(await repo.appById(app.id)) }
+    }],
+    ['GET', '/apps/:id/suppressions', async (ctx) => {
+      const { app } = await appFor(ctx, ctx.params.id, 'admin')
+      return (await repo.suppressions(app.id, { limit: ctx.query.get('limit'), q: ctx.query.get('q') })).map(suppressionView)
+    }],
+    ['DELETE', '/apps/:id/suppressions/:address', async (ctx) => allowAgain((await appFor(ctx, ctx.params.id, 'admin')).app, ctx.params.address)],
+
     // API keys
     ['GET', '/apps/:id/keys', async (ctx) => await repo.apiKeys((await appFor(ctx, ctx.params.id, 'admin')).app.id)],
     ['POST', '/apps/:id/keys', async (ctx) => {
@@ -479,7 +512,7 @@ export async function createService(config, { transportFactory, mailTransportFac
     ['GET', '/apps/:id/messages/templates', async (ctx) => repo.messageTemplates((await appFor(ctx, ctx.params.id)).app.id)],
     ['GET', '/apps/:id/messages/:mid', async (ctx) => {
       const { message: m } = await messageOf(ctx)
-      return { ...messageView(m), html: m.payload.html, text: m.payload.text }
+      return { ...await detailView(m), html: m.payload.html, text: m.payload.text }
     }],
     ['POST', '/apps/:id/messages/:mid/retry', async (ctx) => {
       const { app, user, message: m } = await messageOf(ctx, 'admin')
@@ -517,8 +550,33 @@ export async function createService(config, { transportFactory, mailTransportFac
       const { app } = await apiKeyApp(ctx.req, 'read')
       const m = await repo.message(app.id, ctx.params.mid)
       if (!m) throw httpError(404, 'Message not found')
-      return messageView(m)
+      return detailView(m)
     }],
+    // bounces from a provider's webhook ({ messageId | smtpMessageId, recipient, status, reason }) or from a mail
+    // server that pipes the notification ({ raw })
+    ['POST', '/v1/bounces', async (ctx) => {
+      const { app } = await apiKeyApp(ctx.req, 'send')
+      const b = ctx.body
+      let bounce
+      if (b.raw !== undefined) {
+        bounce = await parseBounce(String(b.raw))
+        if (!bounce) throw httpError(400, '`raw` is not a delivery status notification (RFC 3464)')
+      } else {
+        const address = bareAddress(b.recipient)
+        if (!address || !(b.messageId || b.smtpMessageId)) throw httpError(400, 'Send `recipient` and `messageId` (or `smtpMessageId`), or `raw`')
+        const status = b.status == null || b.status === '' ? null : enhancedStatus(b.status)
+        if (b.status && !status) throw httpError(400, '`status` is an enhanced status code, e.g. 5.1.1')
+        bounce = { messageId: b.messageId, smtpMessageId: b.smtpMessageId, recipients: [{ addresses: [address], status, reason: String(b.reason ?? '') }] }
+      }
+      const { message, recorded } = await bounces.report(app, bounce, 'api')
+      if (!message) throw httpError(404, 'Message not found')
+      return { messageId: message.id, recorded }
+    }],
+    ['GET', '/v1/suppressions', async (ctx) => {
+      const { app } = await apiKeyApp(ctx.req, 'read')
+      return (await repo.suppressions(app.id, { limit: ctx.query.get('limit'), q: ctx.query.get('q') })).map(suppressionView)
+    }],
+    ['DELETE', '/v1/suppressions/:address', async (ctx) => allowAgain((await apiKeyApp(ctx.req, 'send')).app, ctx.params.address)],
     // versions of a hosted template (to pick one for /v1/send { version })
     ['GET', '/v1/versions', async (ctx) => {
       const { app } = await apiKeyApp(ctx.req, 'read')
@@ -692,6 +750,7 @@ export async function createService(config, { transportFactory, mailTransportFac
     repo,
     mailer,
     sender,
+    bounces,
     storage,
     workspaces,
     /** Hourly housekeeping: expired sessions/codes/challenges and the send-log retention */
@@ -702,6 +761,7 @@ export async function createService(config, { transportFactory, mailTransportFac
     },
     async close() {
       await sender.stop()
+      await bounces.stop()
       await db.close()
     },
   }

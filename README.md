@@ -84,8 +84,9 @@ replica with a `ReadWriteOnce` PVC; more replicas need `config.database.driver=p
 `config.storage=db` (the chart refuses other combinations). `TEMPLAITOR_SECRET` is generated on install and
 kept across upgrades; the PVC and the Secret survive `helm uninstall`.
 Without `config.owner`, the service starts in **setup mode** and prints a setup token in the pod log (valid
-for 1 hour; every restart prints a new one). The install notes show the command to read it
-(`kubectl logs deploy/<release> | grep -A4 'has no owner'`); then open `/setup/`. Anyone who can read the
+for 1 hour; every restart prints a new one). `setup.sh` shows it in the terminal after `install`, `update`,
+`reinstall` and `status` (when its output is not a terminal, only the command to read it, which the install
+notes show too: `kubectl logs deploy/<release> | grep -A4 'has no owner'`); then open `/setup/`. Anyone who can read the
 pod log can claim the instance, so claim it right after installing, or set `config.owner` (and
 `config.smtp`) to skip the setup page.
 
@@ -608,7 +609,7 @@ tools do not change: `templaitor editor`, `make up` and `compile` keep working a
 - **Roles**: the **owner** of the instance (exactly one) administers every application, decides who creates
   applications (the owner, by default, or anyone signed in) and can hand the ownership over (also from the
   server: `templaitor owner --email …`). Inside an application: `member` (edits templates, sends tests,
-  reads the send history) · `admin` (also members, SMTP, API access, retries). Upgraded installations map `owner`/`admin`
+  reads the send history) · `admin` (also members, SMTP, bounces, API access, retries). Upgraded installations map `owner`/`admin`
   to `admin` and `editor`/`viewer` to `member`.
 - **Applications** with members and invitations by email; `signup: invite` only lets invited emails in (the
   owner can change it in `/admin/`). A new application starts blank or from the demo project.
@@ -660,8 +661,25 @@ curl https://templaitor.example.com/v1/send -H "Authorization: Bearer tpl_…" -
 | `POST /v1/render` | same body, returns `{ subject, html, text, attachments, version }` without sending |
 | `GET /v1/schema?template=` | the template's data contract as JSON Schema (what `data` must fulfil; otherwise `/v1/send` answers 422) |
 | `GET /v1/versions?template=` | versions of a hosted template: `{ number, rev, short, message, author, date }`, newest first |
-| `GET /v1/messages/:id` | `queued` · `sending` · `sent` · `failed`, attempts, last error, `version` used (`{ number, rev, short }` or `null`) |
+| `GET /v1/messages/:id` | `queued` · `sending` · `sent` · `bounced` · `failed`, attempts, last error, `bounces` (recipients that did not get it), `version` used (`{ number, rev, short }` or `null`) |
 | `GET /v1/templates` | the application's templates and languages |
+| `POST /v1/bounces` | a bounce told by the provider's webhook: `{ messageId \| smtpMessageId, recipient, status, reason }`, or `{ raw }` with the whole notification |
+| `GET /v1/suppressions` · `DELETE /v1/suppressions/:address` | addresses blocked because they bounced, and allowing one again |
+
+**Bounces**: many emails fail after the SMTP server has accepted them, and the recipient's server sends a notice
+(a *delivery status notification*, RFC 3464) to the envelope sender. In `/admin/` → *Bounces*, give the application
+a mailbox for them: its address, which becomes the envelope sender, and its IMAP server. templaitor reads it every
+5 minutes (`send.bounceCheckMinutes`), opens it read-only and downloads only the notices.
+
+- The message becomes `bounced` in the send history, with the reason for each recipient. Recipients that the SMTP
+  server refuses while sending count too, without any mailbox.
+- An address that does not exist or is disabled (`5.1.1`, `5.1.2`, `5.1.3`, `5.1.6`, `5.1.10`, `5.2.1`) is **blocked**: the
+  send API leaves it out (`warnings`), and answers 422 when nobody is left in `to`. An admin allows it again
+  in the same page. A full mailbox or a spam rejection does not block the address.
+- A notice only counts when it quotes the id of a message of the application and one of its recipients, so a forged
+  one cannot block an address.
+- Some providers (SES, Postmark, Mailgun…) set the envelope sender themselves and tell the bounces with a webhook:
+  adapt it to `POST /v1/bounces`. Provider formats are not read directly.
 
 **API clients with `private_key_jwt`**: an API key is a shared secret: whoever reads it can send. An API
 client keeps its private key, and templaitor stores only the public one. The client signs a short JWT with

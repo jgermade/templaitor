@@ -5,13 +5,14 @@ import { convert as htmlToText } from 'html-to-text'
 import { renderMessage, renderAttachments } from '../engine/message.js'
 import { httpError } from './http.js'
 import { safeFetch } from './netguard.js'
+import { bareAddress, enhancedStatus } from './bounces.js'
 
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
 const MAX_RECIPIENTS = 50
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 const BACKOFF = [30e3, 2 * 60e3, 10 * 60e3, 30 * 60e3, 2 * 3600e3, 6 * 3600e3]
 
-export function createSender({ config, repo, workspaces, transportFactory, log = console.log }) {
+export function createSender({ config, repo, workspaces, bounces, transportFactory, log = console.log }) {
   const transports = new Map()
   let timer = null
   let running = null // promise of the drain in progress
@@ -20,7 +21,8 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
   async function transportFor(app, smtp) {
     const key = `${app.id}:${crypto.createHash('sha1').update(JSON.stringify(smtp)).digest('hex')}`
     if (!transports.has(key)) {
-      for (const k of transports.keys()) if (k.startsWith(`${app.id}:`)) transports.delete(k)
+      // the SMTP changed: its open connections are closed
+      for (const [k, t] of transports) if (k.startsWith(`${app.id}:`)) { transports.delete(k); t.close?.() }
       if (transportFactory) transports.set(key, transportFactory(smtp))
       else {
         const { default: nodemailer } = await import('nodemailer')
@@ -70,6 +72,19 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
     }
   }
 
+  /** Takes the addresses that bounced before out of `recipients` → warnings; an error when nobody is left in `to` */
+  async function skipSuppressed(app, recipients) {
+    const all = [...new Set(Object.values(recipients).flat().map(bareAddress))]
+    const dead = new Map((await repo.suppressed(app.id, all)).map(s => [s.address, s]))
+    if (!dead.size) return []
+    for (const k of Object.keys(recipients)) recipients[k] = recipients[k].filter(a => !dead.has(bareAddress(a)))
+    const messages = [...dead.values()].map(s => `Not sent to ${s.address}: it bounced before (${[s.status, s.reason].filter(Boolean).join(' · ')})`)
+    if (!recipients.to.length) {
+      throw httpError(422, `No recipient left: ${[...dead.keys()].join(', ')} bounced before. An admin can allow the address again (Admin → Bounces)`, { details: messages })
+    }
+    return messages
+  }
+
   function fromAddress(app, requested) {
     const smtp = workspaces.smtpOf(app)
     const base = smtp?.from || `no-reply@${config.rpId}`
@@ -105,12 +120,23 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
     const p = m.payload
     const attachments = await renderAttachmentsOf(app, p)
     const transport = await transportFor(app, smtp)
-    const info = await transport.sendMail({
+    // bounces go to the envelope sender: the application's bounce address, or else its From
+    const everyone = [m.recipients.to, m.recipients.cc, m.recipients.bcc].flat().filter(Boolean)
+    return transport.sendMail({
+      ...(app.bounces?.address ? { envelope: { from: app.bounces.address, to: everyone } } : {}),
       from: p.from, to: m.recipients.to, cc: m.recipients.cc, bcc: m.recipients.bcc, replyTo: p.headers?.replyTo,
       subject: m.subject, html: p.html, text: p.text, attachments,
       headers: { 'X-Templaitor-Message-Id': m.id },
     })
-    return info.messageId
+  }
+
+  /** Recipients the SMTP server refused (`rejectedErrors` of nodemailer: some of them, or all of them in an error) */
+  async function recordRefused(m, result) {
+    for (const e of result?.rejectedErrors ?? []) {
+      const reason = String(e.response || e.message || '')
+      await bounces.record(m, { address: bareAddress(e.recipient), status: enhancedStatus(reason), reason, source: 'smtp' })
+    }
+    return !!result?.rejectedErrors?.length
   }
 
   /** Processes due messages until the queue is empty (concurrent calls share the same drain) */
@@ -124,12 +150,17 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
     {
       for (let m = await repo.claimNext(); m && !stopped; m = await repo.claimNext()) {
         try {
-          const id = await deliver(m)
-          await repo.markSent(m.id, id || null)
+          const info = await deliver(m)
+          await repo.markSent(m.id, info.messageId || null)
+          // it left for the others: never sent again because of the refused ones
+          await recordRefused(m, info).then(any => any && repo.markBounced(m.id)).catch(e => log?.(e))
         } catch (err) {
           const permanent = err.permanent || (err.responseCode >= 500 && err.responseCode < 600) || err.code === 'EENVELOPE' || [400, 422].includes(err.status)
           const msg = String(err.response || err.message || err).slice(0, 500)
-          if (permanent || m.attempts >= config.send.maxAttempts) await repo.markFailed(m.id, msg)
+          if (permanent || m.attempts >= config.send.maxAttempts) {
+            await repo.markFailed(m.id, msg)
+            await recordRefused(m, err).catch(e => log?.(e))
+          }
           else await repo.markRetry(m.id, msg, Date.now() + BACKOFF[Math.min(m.attempts - 1, BACKOFF.length - 1)])
           log?.(`✉ ${m.id} ${permanent ? 'failed' : `retry ${m.attempts}`}: ${msg}`)
         }
@@ -150,13 +181,14 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
         throw httpError(429, `Rate limit: ${config.send.rateLimitPerMinute} messages per minute`)
       }
       const b = await build(app, body)
+      const skipped = await skipSuppressed(app, b.recipients)
       const message = await repo.enqueue({
         appId: app.id, apiKeyId, apiClientId, userId, kind: b.kind, template: b.template, templateVersion: b.version, locale: b.locale, recipients: b.recipients,
         subject: b.subject, idempotencyKey: idempotencyKey ? String(idempotencyKey).slice(0, 200) : null,
         payload: { from: b.from, headers: b.headers, html: b.html, text: b.text, attachments: b.attachments },
       })
       setImmediate(() => tick().catch(e => log?.(e)))
-      return { message, warnings: b.warnings }
+      return { message, warnings: [...skipped, ...b.warnings] }
     },
     tick,
     async start(intervalMs = 2000) {
@@ -176,13 +208,14 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
   }
 }
 
-/** Public view of a message (no payload) */
-export function messageView(m) {
+/** Public view of a message (no payload), with its `bounces` when they are given */
+export function messageView(m, bounces) {
   return {
     id: m.id, status: m.status, kind: m.kind, template: m.template, version: m.template_version ?? null, locale: m.locale, subject: m.subject,
     to: m.recipients.to, cc: m.recipients.cc, bcc: m.recipients.bcc, attempts: m.attempts,
     attachments: m.payload?.attachments?.names ?? m.payload?.attachments?.list?.map(a => a.filename) ?? [],
     sentBy: m.api_client_id ? { client: m.api_client_id } : m.api_key_id ? { key: m.api_key_id } : m.user_id ? { user: m.user_id } : null,
+    ...(bounces ? { bounces } : {}),
     lastError: m.last_error, smtpMessageId: m.smtp_message_id, purged: !!m.payload?.purged,
     createdAt: m.created_at, sentAt: m.sent_at, nextAttemptAt: m.status === 'queued' ? m.next_attempt_at : null,
   }

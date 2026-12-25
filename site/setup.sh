@@ -242,6 +242,39 @@ bin_status() {
   else say "binary: not installed (prefix $(bin_prefix))"; fi
 }
 
+# ── setup token ───────────────────────────────────────────────────────────────
+# An instance with no owner prints a setup token when it starts, valid for 1 hour (src/service/serve.js).
+# Shows it, so nobody has to look for it in the logs. Whoever has it can claim the instance: it is written
+# only to a terminal, never to the output of a script or of a CI job, which gets the command instead.
+show_setup_token() { # show_setup_token <logs function> <seconds to wait> "<logs command>" "<restart command>"
+  tries="$2"
+  while :; do
+    log="$("$1" 2>/dev/null || true)"
+    case "$log" in *"templaitor service →"*) break ;; esac
+    [ "$tries" -gt 0 ] || break
+    tries=$((tries - 1)); sleep 1
+  done
+  # the last start only: `docker logs` keeps the previous ones
+  log="$(printf '%s\n' "$log" | awk '/templaitor service →/ { b = "" } { b = b $0 "\n" } END { printf "%s", b }')"
+  # claimed since then, or never without an owner
+  case "$log" in *"has no owner"*) ;; *) return 0 ;; esac
+  case "$log" in *"(setup completed)"*) return 0 ;; esac
+  url="$(printf '%s\n' "$log" | sed -n 's/.*has no owner\. Open \([^ ]*\).*/\1/p' | tail -n 1)"
+  say ""
+  say "${B}templaitor has no owner yet:${X} open $url to claim it"
+  token="$("$1" --since=1h 2>/dev/null | sed -n '/has no owner/,/└/s/^[^A-Za-z0-9_-]*\([A-Za-z0-9_-]\{40,\}\)[[:space:]]*$/\1/p' | tail -n 1)"
+  if [ -z "$token" ]; then
+    say "  Its setup token has expired. Restart it for a new one, then run ${B}setup.sh status${X}:"
+    say "    $4"
+  elif [ -t 2 ]; then
+    say "  Setup token: ${B}$token${X}"
+    say "  ${D}Valid for 1 hour, until the next restart. Whoever has it can claim the instance.${X}"
+  else
+    say "  Its setup token is in the logs (valid for 1 hour):"
+    say "    $3 | grep -A4 'has no owner'"
+  fi
+}
+
 # ── docker ────────────────────────────────────────────────────────────────────
 dk_env() { printf '%s/templaitor/docker.env' "${XDG_CONFIG_HOME:-$HOME/.config}"; }
 dk_image() { printf '%s:%s' "$IMAGE" "$( [ -n "$VERSION" ] && strip_v "$VERSION" || printf latest)"; }
@@ -278,6 +311,9 @@ EOF
   ok "Configuration → $env (secret generated)"
 }
 
+dk_logs() { docker logs "$@" "$NAME" 2>&1; }
+dk_setup_token() { show_setup_token dk_logs "$1" "docker logs $NAME" "docker restart $NAME"; }
+
 dk_run() {
   port="$1"
   dk_write_env "$port"
@@ -285,6 +321,7 @@ dk_run() {
     -p "$port:3000" --env-file "$(dk_env)" -v templaitor-data:/data \
     "$(dk_image)" >/dev/null
   ok "templaitor is running → http://localhost:$port (logs: docker logs -f $NAME)"
+  dk_setup_token 20
 }
 
 dk_install() {
@@ -338,6 +375,7 @@ dk_uninstall() {
 dk_status() {
   if command -v docker >/dev/null 2>&1 && dk_exists; then
     say "docker: $(docker inspect -f '{{.Config.Image}} · {{.State.Status}}' "$NAME") · port $(dk_port)"
+    [ "$ACTION" != status ] || dk_setup_token 0
   else say "docker: not installed"; fi
 }
 
@@ -621,6 +659,18 @@ hm_prepare() { # hm_prepare [values of the release to upgrade]
   hm_domain_values
 }
 
+# The newest pod of the release (after an upgrade the previous one may still be stopping)
+hm_logs() {
+  pod="$(kubectl get pods -n "$NAMESPACE" -l "app.kubernetes.io/instance=$NAME" --sort-by=.metadata.creationTimestamp -o name | tail -n 1)"
+  [ -n "$pod" ] && kubectl logs -n "$NAMESPACE" "$pod" "$@"
+}
+hm_setup_token() {
+  # without kubectl, or without access to the logs, the notes of the chart say how to get it
+  command -v kubectl >/dev/null 2>&1 && hm_logs --tail=1 >/dev/null 2>&1 || return 0
+  show_setup_token hm_logs "$1" "kubectl logs -n $NAMESPACE -l app.kubernetes.io/instance=$NAME --tail=-1" \
+    "kubectl rollout restart deployment -n $NAMESPACE -l app.kubernetes.io/instance=$NAME"
+}
+
 hm_domain_notes() {
   [ -n "$DOMAIN" ] || return 0
   say "  URL: https://$HOST (point its DNS to the ingress controller)"
@@ -647,6 +697,7 @@ hm_do_install() {
   hm_run install --create-namespace
   ok "Installed. Next steps: helm get notes $NAME -n $NAMESPACE"
   hm_domain_notes
+  hm_setup_token 5
 }
 
 hm_update() {
@@ -657,6 +708,7 @@ hm_update() {
   hm_run upgrade --reuse-values
   ok "Upgraded ($(helm list -n "$NAMESPACE" -f "^$NAME\$" -o json 2>/dev/null | sed -n 's/.*"app_version":"\([^"]*\)".*/\1/p'))"
   hm_domain_notes
+  hm_setup_token 5
 }
 
 hm_reinstall() {
@@ -687,6 +739,7 @@ hm_uninstall() {
 hm_status() {
   if command -v helm >/dev/null 2>&1 && hm_exists; then
     say "helm: release $NAME in namespace $NAMESPACE ($(helm status "$NAME" -n "$NAMESPACE" 2>/dev/null | sed -n 's/^STATUS: //p'))"
+    [ "$ACTION" != status ] || hm_setup_token 0
   else say "helm: not installed"; fi
 }
 

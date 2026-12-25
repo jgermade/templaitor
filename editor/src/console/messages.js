@@ -5,6 +5,7 @@ export const STATUS = {
   queued: { label: 'Queued', icon: 'refresh' },
   sending: { label: 'Sending', icon: 'send' },
   sent: { label: 'Sent', icon: 'check' },
+  bounced: { label: 'Bounced', icon: 'undo' },
   failed: { label: 'Failed', icon: 'alert' },
 }
 

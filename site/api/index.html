@@ -131,6 +131,9 @@
         <li><a href="#post-v1-send"><code>POST /v1/send</code></a></li>
         <li><a href="#post-v1-render"><code>POST /v1/render</code></a></li>
         <li><a href="#get-v1-messages-id"><code>GET /v1/messages/:id</code></a></li>
+        <li><a href="#post-v1-bounces"><code>POST /v1/bounces</code></a></li>
+        <li><a href="#get-v1-suppressions"><code>GET /v1/suppressions</code></a></li>
+        <li><a href="#delete-v1-suppressions-address"><code>DELETE /v1/suppressions/:address</code></a></li>
         <li><a href="#get-v1-templates"><code>GET /v1/templates</code></a></li>
         <li><a href="#get-v1-schema"><code>GET /v1/schema</code></a></li>
         <li><a href="#get-v1-versions"><code>GET /v1/versions</code></a></li>
@@ -265,11 +268,38 @@ HTTP/1.1 202 Accepted
 
       <section class="ep" id="get-v1-messages-id" data-route="GET /v1/messages/:mid">
         <h4><span class="m get">GET</span> <code>/v1/messages/:id</code> <span class="auth">API key</span></h4>
-        <p>Delivery status of a message: <code>queued</code> · <code>sending</code> · <code>sent</code> · <code>failed</code>.</p>
+        <p>Delivery status of a message: <code>queued</code> · <code>sending</code> · <code>sent</code> · <code>bounced</code> (it left, but
+          some recipient did not get it: see <code>bounces</code>, <code>[{ address, status, reason, at }]</code>) · <code>failed</code>.</p>
 <pre tabindex="0"><code>{ "id": "6f1c…", "status": "sent", "kind": "hosted", "template": "orders/order-confirmation",
   "version": null, "locale": "es-ES", "subject": "…", "to": ["ada@example.com"], "cc": [], "bcc": [],
-  "attempts": 1, "attachments": [], "sentBy": { "key": "…" }, "lastError": null, "smtpMessageId": "&lt;…&gt;", "purged": false,
+  "attempts": 1, "attachments": [], "sentBy": { "key": "…" }, "bounces": [], "lastError": null, "smtpMessageId": "&lt;…&gt;", "purged": false,
   "createdAt": 1764000000000, "sentAt": 1764000001200, "nextAttemptAt": null }</code></pre>
+      </section>
+
+      <h3 id="send-bounces">Bounces</h3>
+      <section class="ep" id="post-v1-bounces" data-route="POST /v1/bounces">
+        <h4><span class="m post">POST</span> <code>/v1/bounces</code> <span class="auth">API key</span></h4>
+        <p>Reports that a recipient did not get a message, for providers that tell it with a webhook. Applications with a bounce
+          mailbox (<a href="#put-apps-id-bounces">settings</a>) do not need it. Either the fields, with <code>messageId</code> (also in the
+          <code>X-Templaitor-Message-Id</code> header of the email) or <code>smtpMessageId</code>, or <code>raw</code>: the whole delivery status
+          notification (RFC 3464). <code>status</code> is an enhanced status code: the ones that say that the address does not work
+          (<code>5.1.1</code>, <code>5.1.2</code>, <code>5.1.3</code>, <code>5.1.6</code>, <code>5.1.10</code>, <code>5.2.1</code>) block it.</p>
+<pre tabindex="0"><code>{ "messageId": "6f1c…", "recipient": "ada@example.com", "status": "5.1.1", "reason": "User unknown" }
+
+{ "messageId": "6f1c…", "recorded": ["ada@example.com"] }</code></pre>
+        <p><code>recorded</code> is empty when it was already known or the message was not sent to that address. <code>404</code>: no such message.</p>
+      </section>
+
+      <section class="ep" id="get-v1-suppressions" data-route="GET /v1/suppressions">
+        <h4><span class="m get">GET</span> <code>/v1/suppressions?q=&amp;limit=</code> <span class="auth">API key</span></h4>
+        <p>Blocked addresses, newest first (100 by default, at most 1000). <code>/v1/send</code> leaves them out and says so in
+          <code>warnings</code>; it answers <code>422</code> when nobody is left in <code>to</code>.</p>
+<pre tabindex="0"><code>[{ "address": "ada@example.com", "status": "5.1.1", "reason": "User unknown", "messageId": "6f1c…", "createdAt": 1764000000000 }]</code></pre>
+      </section>
+
+      <section class="ep" id="delete-v1-suppressions-address" data-route="DELETE /v1/suppressions/:address">
+        <h4><span class="m delete">DELETE</span> <code>/v1/suppressions/:address</code> <span class="auth">API key</span></h4>
+        <p>Allows the address again.</p>
       </section>
 
       <h3 id="send-templates">Templates</h3>
@@ -720,6 +750,36 @@ HTTP/1.1 202 Accepted
         <p>Queues a test email to <code>to</code> (default: you). Returns the message, as in the send log.</p>
       </section>
 
+      <h3 id="bounces">Bounces</h3>
+      <section class="ep" id="get-apps-id-bounces" data-route="GET /apps/:id/bounces">
+        <h4><span class="m get">GET</span> <code>/apps/:id/bounces</code> <span class="auth">admin</span></h4>
+        <p>The mailbox where the bounces of the application arrive, when it was last read and the last error. The password is never returned.</p>
+<pre tabindex="0"><code>{ "address": "bounces@acme.com", "host": "imap.example.com", "port": 993, "security": "tls", "user": "bounces@acme.com",
+  "mailbox": "INBOX", "hasPassword": true, "checkedAt": 1764000000000, "error": null }</code></pre>
+      </section>
+
+      <section class="ep" id="put-apps-id-bounces" data-route="PUT /apps/:id/bounces">
+        <h4><span class="m put">PUT</span> <code>/apps/:id/bounces</code> <span class="auth">admin</span></h4>
+        <p>Sets it: <code>{ address?, host?, port?, security?, user?, password?, mailbox? }</code>. <code>address</code> becomes the envelope
+          sender of the emails; <code>security</code> is <code>tls</code>, <code>starttls</code> or <code>none</code>. Omit <code>password</code> to keep the
+          stored one (only for the same host and user); an empty <code>host</code> removes the mailbox.</p>
+      </section>
+
+      <section class="ep" id="post-apps-id-bounces-check" data-route="POST /apps/:id/bounces/check">
+        <h4><span class="m post">POST</span> <code>/apps/:id/bounces/check</code> <span class="auth">admin</span></h4>
+        <p>Reads the mailbox now: <code>{ ok, error, found, recorded, settings }</code>.</p>
+      </section>
+
+      <section class="ep" id="get-apps-id-suppressions" data-route="GET /apps/:id/suppressions">
+        <h4><span class="m get">GET</span> <code>/apps/:id/suppressions?q=&amp;limit=</code> <span class="auth">admin</span></h4>
+        <p>Blocked addresses, as in <a href="#get-v1-suppressions"><code>GET /v1/suppressions</code></a>.</p>
+      </section>
+
+      <section class="ep" id="delete-apps-id-suppressions-address" data-route="DELETE /apps/:id/suppressions/:address">
+        <h4><span class="m delete">DELETE</span> <code>/apps/:id/suppressions/:address</code> <span class="auth">admin</span></h4>
+        <p>Allows the address again.</p>
+      </section>
+
       <h3 id="keys">API keys</h3>
       <section class="ep" id="get-apps-id-keys" data-route="GET /apps/:id/keys">
         <h4><span class="m get">GET</span> <code>/apps/:id/keys</code> <span class="auth">admin</span></h4>
@@ -825,7 +885,7 @@ const { access_token } = await res.json() // → Authorization: Bearer tplat_…
       <section class="ep" id="get-apps-id-messages" data-route="GET /apps/:id/messages">
         <h4><span class="m get">GET</span> <code>/apps/:id/messages?limit=&amp;before=&amp;status=&amp;template=&amp;q=&amp;since=&amp;until=</code></h4>
         <p>Messages sent by the application, newest first, at most <code>limit</code> (50 by default, 200 at most).
-          Filters: <code>status</code> (<code>queued</code> · <code>sending</code> · <code>sent</code> · <code>failed</code>),
+          Filters: <code>status</code> (<code>queued</code> · <code>sending</code> · <code>sent</code> · <code>bounced</code> · <code>failed</code>),
           <code>template</code> (its id), <code>q</code> (part of a recipient's address in to, cc or bcc, case-insensitive),
           <code>since</code> and <code>until</code> (creation time in ms: from, inclusive, to, exclusive). Paging:
           <code>before</code>, the <code>createdAt</code> of the last message already shown.</p>
