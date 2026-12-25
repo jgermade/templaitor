@@ -555,6 +555,9 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.match(svc.sent.at(-1).text, /Hello BOB|Hello Bob/)
     assert.equal(svc.sent.at(-1).attachments[0].content.toString(), 'hello')
 
+    // HTML nested so deep that converting it to text would block the service
+    assert.equal((await api('/v1/send', { ...raw, html: '<div>'.repeat(200000) })).status, 422)
+
     // `from` must stay in the app's domain; validation errors
     assert.equal((await api('/v1/send', { ...raw, from: 'ceo@other.test' })).status, 400)
     assert.equal((await api('/v1/send', { subject: 'x', html: '<p>x</p>', to: 'not-an-email' })).status, 400)
