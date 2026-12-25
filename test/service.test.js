@@ -493,10 +493,12 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
 
     // a PDF that a11y-pdf left incomplete is not sent, nor tried again
     if (process.platform !== 'win32') {
-      const saved = [process.env.TEMPLAITOR_A11Y_PDF, process.env.TEMPLAITOR_PDF_ENGINE]
       const bin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-lost-')), 'a11y-pdf')
       fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = render ] && [ "$3" = --output ] || { echo --root; exit 0; }\necho %PDF > "$4"\necho '{"lost_text":["Mechanical keyboard"]}'\nexit 1\n`, { mode: 0o755 })
-      Object.assign(process.env, { TEMPLAITOR_A11Y_PDF: bin, TEMPLAITOR_PDF_ENGINE: 'a11y-pdf' })
+      // the project says `engine: auto`: the engines that go before a11y-pdf must not be there
+      const engines = { TEMPLAITOR_A11Y_PDF: bin, TEMPLAITOR_WEASYPRINT: `${bin}-none`, TEMPLAITOR_PRINCE: `${bin}-none` }
+      const saved = Object.fromEntries(Object.keys(engines).map(k => [k, process.env[k]]))
+      Object.assign(process.env, engines)
       resetEngineCache()
       try {
         const sent = svc.sent.length
@@ -508,7 +510,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
         assert.match(m.lastError, /left text out of the PDF.*Mechanical keyboard/)
         assert.equal(svc.sent.length, sent)
       } finally {
-        for (const [i, k] of ['TEMPLAITOR_A11Y_PDF', 'TEMPLAITOR_PDF_ENGINE'].entries()) if (saved[i] == null) delete process.env[k]; else process.env[k] = saved[i]
+        for (const [k, v] of Object.entries(saved)) if (v == null) delete process.env[k]; else process.env[k] = v
         resetEngineCache()
         fs.rmSync(path.dirname(bin), { recursive: true, force: true })
       }
