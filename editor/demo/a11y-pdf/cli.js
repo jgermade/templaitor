@@ -48,6 +48,7 @@ function renderReport(r, pdf, written) {
     issues: r.accessibility,
     archival_issues: r.archivalIssues,
     missing_glyphs: r.missingGlyphs,
+    lost_text: r.lostText,
     unloaded_stylesheets: r.unloadedStylesheets,
     unloaded_images: r.unloadedImages,
     fields: r.fields,

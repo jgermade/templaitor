@@ -12,7 +12,7 @@ import { isPrivateAddress, safeFetch } from '../src/service/netguard.js'
 import { encrypt, decrypt, hashToken } from '../src/service/crypto.js'
 import { MIGRATIONS } from '../src/service/db/migrations.js'
 import { SignJWT, UnsecuredJWT, exportJWK, exportPKCS8, exportSPKI, generateKeyPair } from 'jose'
-import { listEngines, setPdfSandbox, closePdfBrowser } from '../src/engine/pdf.js'
+import { listEngines, resetEngineCache, setPdfSandbox, closePdfBrowser } from '../src/engine/pdf.js'
 
 const SECRET = 'test-secret-0123456789-0123456789-abcdef'
 
@@ -489,6 +489,31 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
       assert.match(mail.html, /Mechanical keyboard/)
       assert.equal(mail.attachments[0].filename, 'invoice-2026-0042.pdf')
       assert.equal(mail.attachments[0].content.subarray(0, 5).toString(), '%PDF-')
+    }
+
+    // a PDF that a11y-pdf left incomplete is not sent, nor tried again
+    if (process.platform !== 'win32') {
+      const bin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-lost-')), 'a11y-pdf')
+      fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = render ] && [ "$3" = --output ] || { echo --root; exit 0; }\necho %PDF > "$4"\necho '{"lost_text":["Mechanical keyboard"]}'\nexit 1\n`, { mode: 0o755 })
+      // the project says `engine: auto`: the engines that go before a11y-pdf must not be there
+      const engines = { TEMPLAITOR_A11Y_PDF: bin, TEMPLAITOR_WEASYPRINT: `${bin}-none`, TEMPLAITOR_PRINCE: `${bin}-none` }
+      const saved = Object.fromEntries(Object.keys(engines).map(k => [k, process.env[k]]))
+      Object.assign(process.env, engines)
+      resetEngineCache()
+      try {
+        const sent = svc.sent.length
+        const lossy = await api('/v1/send', { template: 'orders/order-confirmation', lang: 'en-US', data, to: ['ada@example.com'] })
+        await svc.service.sender.tick()
+        const m = (await api(`/v1/messages/${lossy.data.id}`)).data
+        assert.equal(m.status, 'failed')
+        assert.equal(m.attempts, 1)
+        assert.match(m.lastError, /left text out of the PDF.*Mechanical keyboard/)
+        assert.equal(svc.sent.length, sent)
+      } finally {
+        for (const [k, v] of Object.entries(saved)) if (v == null) delete process.env[k]; else process.env[k] = v
+        resetEngineCache()
+        fs.rmSync(path.dirname(bin), { recursive: true, force: true })
+      }
     }
 
     // render without sending; unknown language

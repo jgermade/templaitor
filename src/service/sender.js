@@ -127,7 +127,7 @@ export function createSender({ config, repo, workspaces, transportFactory, log =
           const id = await deliver(m)
           await repo.markSent(m.id, id || null)
         } catch (err) {
-          const permanent = err.permanent || (err.responseCode >= 500 && err.responseCode < 600) || err.code === 'EENVELOPE' || err.status === 400
+          const permanent = err.permanent || (err.responseCode >= 500 && err.responseCode < 600) || err.code === 'EENVELOPE' || [400, 422].includes(err.status)
           const msg = String(err.response || err.message || err).slice(0, 500)
           if (permanent || m.attempts >= config.send.maxAttempts) await repo.markFailed(m.id, msg)
           else await repo.markRetry(m.id, msg, Date.now() + BACKOFF[Math.min(m.attempts - 1, BACKOFF.length - 1)])

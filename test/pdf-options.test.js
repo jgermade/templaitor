@@ -90,6 +90,26 @@ test('engine choice: an engine without the feature is an error, never a silent l
 })
 
 // ── The real engines ──
+test('a11y-pdf: a PDF with text missing is an error that says which text', async (t) => {
+  if (process.platform === 'win32') return t.skip('the stand-in engine is a shell script')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-lost-'))
+  const saved = process.env.TEMPLAITOR_A11Y_PDF
+  t.after(() => {
+    if (saved == null) delete process.env.TEMPLAITOR_A11Y_PDF; else process.env.TEMPLAITOR_A11Y_PDF = saved
+    resetEngineCache()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  // writes the PDF, as `--allow-inaccessible` asks for, and reports what it lacks
+  const bin = path.join(dir, 'a11y-pdf')
+  const lost = ['Concept', 'Price', 'Paper', '100', 'VAT', 'Total']
+  fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = render ] && [ "$3" = --output ] || { echo --root; exit 0; }\necho %PDF > "$4"\necho '${JSON.stringify({ lost_text: lost })}'\nexit 1\n`)
+  fs.chmodSync(bin, 0o755)
+  process.env.TEMPLAITOR_A11Y_PDF = bin
+  resetEngineCache()
+  await assert.rejects(renderPdf('<p>x</p>', pdfOptions({}), { engine: 'a11y-pdf' }),
+    (e) => e.status === 422 && /left text out of the PDF.*"Concept", "Price", "Paper", "100", "VAT" and 1 more/.test(e.message))
+})
+
 const help = spawnSync(process.env.TEMPLAITOR_A11Y_PDF || 'a11y-pdf', ['render', '--help'], { encoding: 'utf8' })
 const current = help.status === 0 && help.stdout.includes('--pdf-a')
 const has = (id, profile) => listValidators().some(v => v.id === id && v.available && v.profiles.includes(profile))
