@@ -392,7 +392,8 @@ Results of validating the demo invoice with veraPDF 1.30 (PDF/UA-1 profile). **S
 accessibility regulations is the priority, WeasyPrint is the recommended engine**: free and compliant.
 Prince is the commercial reference alternative. a11y-pdf is our own renderer (one static binary, no
 Python): it writes PDF/UA-1 only when the document has no accessibility errors and reports what it could not
-load (fonts, images, style sheets) as render warnings. Chromium tags the PDF (structure, language, bookmarks) but
+load (fonts, images, style sheets) as render warnings. If it leaves out text of the document, the render fails and
+says which, instead of giving an incomplete PDF (since a11y-pdf 0.4.0). Chromium tags the PDF (structure, language, bookmarks) but
 does not reach PDF/UA-1: use it only for quick previews or when no other engine is available.
 
 **Web fonts.** a11y-pdf never fetches network URLs, and the hosted service's sandbox lets no engine fetch them.

@@ -497,6 +497,8 @@ async function renderA11yPdf(html, opts, { staticDir }) {
     try { report = JSON.parse(stdout) } catch {}
     // a file that cannot be the PDF/A asked for is not written
     if (code === 1 && report.archival_issues?.length) throw httpErr(422, `The document cannot be PDF/A-${opts.pdfa}: ${report.archival_issues.join(' · ')}`)
+    // a document with text missing is worse than none: never shown as good, nor sent (reported since 0.4.0)
+    if (report.lost_text?.length) throw httpErr(422, lostTextMessage(report.lost_text))
     if ((code !== 0 && code !== 1) || !fs.existsSync(output)) {
       throw httpErr(500, `a11y-pdf failed (${code}): ${stderr.split('\n').filter(l => l.trim()).slice(-3).join(' ').trim()}`)
     }
@@ -504,6 +506,12 @@ async function renderA11yPdf(html, opts, { staticDir }) {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+}
+
+function lostTextMessage(lost) {
+  const quoted = lost.slice(0, 5).map(t => `"${t.length > 60 ? `${t.slice(0, 60)}…` : t}"`)
+  const more = lost.length > quoted.length ? ` and ${lost.length - quoted.length} more` : ''
+  return `a11y-pdf left text out of the PDF, by a fault of its own and not of the template: ${quoted.join(', ')}${more}. Use another PDF engine for this template (pdf.engine) and report it to a11y-pdf`
 }
 
 /** The report of `a11y-pdf render --format json` as messages for people */
