@@ -84,8 +84,9 @@ replica with a `ReadWriteOnce` PVC; more replicas need `config.database.driver=p
 `config.storage=db` (the chart refuses other combinations). `TEMPLAITOR_SECRET` is generated on install and
 kept across upgrades; the PVC and the Secret survive `helm uninstall`.
 Without `config.owner`, the service starts in **setup mode** and prints a setup token in the pod log (valid
-for 1 hour; every restart prints a new one). The install notes show the command to read it
-(`kubectl logs deploy/<release> | grep -A4 'has no owner'`); then open `/setup/`. Anyone who can read the
+for 1 hour; every restart prints a new one). `setup.sh` shows it in the terminal after `install`, `update`,
+`reinstall` and `status` (when its output is not a terminal, only the command to read it, which the install
+notes show too: `kubectl logs deploy/<release> | grep -A4 'has no owner'`); then open `/setup/`. Anyone who can read the
 pod log can claim the instance, so claim it right after installing, or set `config.owner` (and
 `config.smtp`) to skip the setup page.
 

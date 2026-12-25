@@ -269,3 +269,60 @@ test('setup.sh: helm certificate options', { skip: skipTls }, () => {
     }
   } finally { c.clean() }
 })
+
+// The setup token, read from the log of a real start (`serve` prints it) through a stand-in docker and kubectl
+const SERVE = fs.readFileSync(path.resolve(import.meta.dirname, '../src/service/serve.js'), 'utf8')
+const TOKEN = crypto.randomBytes(32).toString('base64url')
+const banner = (t = TOKEN) => `\n✎ templaitor service → https://mail.example.com (listening on 0.0.0.0:3000)\n` +
+  SERVE.match(/console\.log\(`(\n {2}┌─ Setup[\s\S]*?)`\)/)[1].replace('${config.baseUrl}', 'https://mail.example.com').replace('${service.setupToken}', t) + '\n  data: /data · database: sqlite\n'
+const quoted = (s) => `'${s.replace(/'/g, `'\\''`)}'`
+/** With a terminal (`script` gives it one) or without it */
+function runSetup(argv, env, tty) {
+  if (!tty) return spawnSync('sh', [SETUP, ...argv], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).stderr
+  return spawnSync('script', ['-qec', ['sh', SETUP, ...argv].map(quoted).join(' '), '/dev/null'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).stdout
+}
+const skipToken = process.platform !== 'linux' || !has('script') ? 'needs script(1) of util-linux' : false
+
+test('setup.sh: shows the setup token of an instance without an owner', { skip: skipToken }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-token-'))
+  try {
+    const bin = path.join(tmp, 'bin')
+    const log = path.join(tmp, 'log')
+    const recent = path.join(tmp, 'recent')
+    fs.mkdirSync(bin)
+    // `logs --since=1h` → the last hour only
+    const logs = `case "$*" in *--since=1h*) cat "${recent}" ;; *) cat "${log}" ;; esac; exit 0`
+    fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh\ncase "$1" in logs) ${logs} ;; container) exit 1 ;; esac\nexit 0\n`, { mode: 0o755 })
+    fs.writeFileSync(path.join(bin, 'helm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    fs.writeFileSync(path.join(bin, 'kubectl'), `#!/bin/sh
+case "$1" in
+  get) case "$2" in pods) printf 'pod/templaitor-old\\npod/templaitor-new\\n' ;; *) exit 1 ;; esac ;;
+  logs) case "$*" in *templaitor-new*) ${logs} ;; *) exit 1 ;; esac ;;
+esac
+`, { mode: 0o755 })
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, NO_COLOR: '1', XDG_CONFIG_HOME: tmp }
+    const write = (all, lastHour = all) => { fs.writeFileSync(log, all); fs.writeFileSync(recent, lastHour) }
+
+    for (const argv of [['install', '--method', 'docker'], ['update', '--method', 'helm', '--values', '/dev/null', '-y'], ['status']]) {
+      const name = argv.join(' ')
+      write(banner('x'.repeat(43)) + banner())
+      let out = runSetup(argv, env, true)
+      assert.match(out, /has no owner yet: open https:\/\/mail\.example\.com\/setup\//, name)
+      assert.ok(out.includes(`Setup token: ${TOKEN}`), `${name}: the last one printed\n${out}`)
+      // the output of a script or a CI job may be public: the command, not the token
+      out = runSetup(argv, env, false)
+      assert.ok(!out.includes(TOKEN), `${name}: no token without a terminal`)
+      assert.match(out, /logs .*\| grep -A4 'has no owner'/, name)
+      // claimed, or with an owner from the start
+      write(`${banner()}templaitor owner: ops@example.com (setup completed)\n`)
+      assert.doesNotMatch(runSetup(argv, env, true), /no owner/, name)
+      write(`${banner()}\n✎ templaitor service → https://mail.example.com (listening on 0.0.0.0:3000)\n`)
+      assert.doesNotMatch(runSetup(argv, env, true), /no owner/, name)
+      // more than an hour ago
+      write(banner(), '')
+      out = runSetup(argv, env, true)
+      assert.match(out, /token has expired[\s\S]*restart/, name)
+      assert.ok(!out.includes(TOKEN), name)
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }) }
+})
