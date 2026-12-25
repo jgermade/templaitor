@@ -8,6 +8,7 @@ export async function serve({ cwd, file, port, host } = {}) {
   if (port) config.port = Number(port)
   const service = await createService(config)
   await service.sender.start()
+  service.bounces.start()
   const cleanup = setInterval(() => service.maintenance().catch(e => console.error(e)), 3600e3)
   cleanup.unref()
   const server = http.createServer(service.handler)

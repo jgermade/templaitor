@@ -62,7 +62,7 @@
     </div>
     {#if stats}
       <ul class="tiles">
-        {#each [['sent', stats.totals.sent], ['queued', stats.totals.queued + stats.totals.sending], ['failed', stats.totals.failed]] as [st, n]}
+        {#each [['sent', stats.totals.sent], ['queued', stats.totals.queued + stats.totals.sending], ['bounced', stats.totals.bounced], ['failed', stats.totals.failed]] as [st, n]}
           <li class="tile {st}">
             <a href={`/history/?status=${st}`}>
               <span class="label"><Icon name={STATUS[st].icon} size={14} /> {STATUS[st].label}</span>
@@ -74,16 +74,16 @@
       <details>
         <summary>Per day</summary>
         <div class="scroll"><table class="data">
-          <thead><tr><th scope="col">Day</th><th scope="col">Sent</th><th scope="col">Queued</th><th scope="col">Failed</th></tr></thead>
+          <thead><tr><th scope="col">Day</th><th scope="col">Sent</th><th scope="col">Queued</th><th scope="col">Bounced</th><th scope="col">Failed</th></tr></thead>
           <tbody>
             {#each [...stats.perDay].reverse() as d (d.day)}
-              <tr><th scope="row">{day(d.day)}</th><td>{d.sent}</td><td>{d.queued + d.sending}</td><td>{d.failed}</td></tr>
+              <tr><th scope="row">{day(d.day)}</th><td>{d.sent}</td><td>{d.queued + d.sending}</td><td>{d.bounced}</td><td>{d.failed}</td></tr>
             {/each}
           </tbody>
         </table></div>
       </details>
       {#if stats.failures.length}
-        <h3>Recent failures</h3>
+        <h3>Recent failures and bounces</h3>
         <ul class="list">
           {#each stats.failures as m (m.id)}
             <li><a href={`/history/#${m.id}`}>{m.subject || '(no subject)'}</a> <span class="muted small">{recipients(m)} · {when(m.createdAt)}</span></li>
@@ -139,12 +139,13 @@
   .sends { margin-bottom: 8px; }
   .links { display: flex; gap: 14px; flex-wrap: wrap; }
   .links a { display: inline-flex; align-items: center; gap: 5px; }
-  .tiles { list-style: none; padding: 0; margin: 0 0 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .tiles { list-style: none; padding: 0; margin: 0 0 10px; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
   .tile a { display: grid; gap: 2px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--border); border-left-width: 4px; border-radius: 8px; color: inherit; text-decoration: none; }
   .tile a:hover { background: var(--panel-2); }
   .tile a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .tile.sent a { border-left-color: var(--ok); }
   .tile.queued a { border-left-color: var(--warn); }
+  .tile.bounced a { border-left-color: #ea580c; }
   .tile.failed a { border-left-color: var(--danger); }
   .tile .label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #52525b; }
   .tile .n { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }

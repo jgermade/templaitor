@@ -221,6 +221,33 @@ export const MIGRATIONS = [
   ALTER TABLE passkeys ADD COLUMN browser TEXT;
   ALTER TABLE passkeys ADD COLUMN os TEXT;
   `,
+
+  // recipients that a message did not reach, the addresses that get no more emails, and the application's bounce
+  // mailbox (JSON settings; `bounce_state`: how far it was read and the last error)
+  (t) => `
+  CREATE TABLE bounces (
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+    address TEXT NOT NULL,
+    status TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL,
+    created_at ${t.bigint} NOT NULL,
+    PRIMARY KEY (message_id, address)
+  );
+  CREATE TABLE suppressions (
+    app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+    address TEXT NOT NULL,
+    status TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    message_id TEXT,
+    created_at ${t.bigint} NOT NULL,
+    PRIMARY KEY (app_id, address)
+  );
+  CREATE INDEX messages_smtp_id ON messages(app_id, smtp_message_id);
+  ALTER TABLE apps ADD COLUMN bounces TEXT NOT NULL DEFAULT '{}';
+  ALTER TABLE apps ADD COLUMN bounce_state TEXT NOT NULL DEFAULT '{}';
+  `,
 ]
 
 /** Applies the pending migrations (each one in a transaction) */

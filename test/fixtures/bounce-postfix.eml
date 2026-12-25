@@ -1,0 +1,81 @@
+Received: by mx.example.test (Postfix)
+	id 2AD241EE34D; Fri, 25 Dec 2026 04:50:22 +0000 (UTC)
+Date: Fri, 25 Dec 2026 04:50:22 +0000 (UTC)
+From: Mail Delivery System <MAILER-DAEMON@mx.example.test>
+Subject: Undelivered Mail Returned to Sender
+To: bounces@example.test
+Auto-Submitted: auto-replied
+MIME-Version: 1.0
+Content-Type: multipart/report; report-type=delivery-status;
+	boundary="288D11EE344.1798174222/mx.example.test"
+Content-Transfer-Encoding: 8bit
+Message-Id: <20261225045022.2AD241EE34D@mx.example.test>
+
+This is a MIME-encapsulated message.
+
+--288D11EE344.1798174222/mx.example.test
+Content-Description: Notification
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+This is the mail system at host mx.example.test.
+
+I'm sorry to have to inform you that your message could not
+be delivered to one or more recipients. It's attached below.
+
+For further assistance, please send mail to postmaster.
+
+If you do so, please include this problem report. You can
+delete your own text from the attached returned message.
+
+                   The mail system
+
+<Ghost@example.test>: unknown user: "ghost"
+
+--288D11EE344.1798174222/mx.example.test
+Content-Description: Delivery report
+Content-Type: message/delivery-status
+
+Reporting-MTA: dns; mx.example.test
+X-Postfix-Queue-ID: 288D11EE344
+X-Postfix-Sender: rfc822; bounces@example.test
+Arrival-Date: Fri, 25 Dec 2026 04:50:22 +0000 (UTC)
+
+Final-Recipient: rfc822; Ghost@example.test
+Original-Recipient: rfc822;Ghost@example.test
+Action: failed
+Status: 5.1.1
+Diagnostic-Code: X-Postfix; unknown user: "ghost"
+
+--288D11EE344.1798174222/mx.example.test
+Content-Description: Undelivered Message
+Content-Type: message/rfc822
+Content-Transfer-Encoding: 8bit
+
+Return-Path: <bounces@example.test>
+Received: from [127.0.0.1] (localhost [127.0.0.1])
+	by mx.example.test (Postfix) with ESMTP id 288D11EE344;
+	Fri, 25 Dec 2026 04:50:22 +0000 (UTC)
+X-Templaitor-Message-ID: {{messageId}}
+From: T <no-reply@example.test>
+To: real@example.test, Ghost <Ghost@example.test>
+Subject: Hi
+Message-ID: <original@example.test>
+Date: Fri, 25 Dec 2026 04:50:22 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="--_NmP-da26c34819d645de-Part_1"
+
+----_NmP-da26c34819d645de-Part_1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+x
+----_NmP-da26c34819d645de-Part_1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<p>x</p>
+----_NmP-da26c34819d645de-Part_1--
+
+--288D11EE344.1798174222/mx.example.test--

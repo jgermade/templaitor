@@ -37,6 +37,7 @@
 //     maxAttempts: 6
 //     rateLimitPerMinute: 120                    # per application (API sends)
 //     retentionDays: 30                          # then the HTML/text/attachments of sent messages are purged (0 = keep)
+//     bounceCheckMinutes: 5                      # how often the bounce mailboxes are read (0 = never)
 //   pdf:
 //     fontHosts: [fonts.googleapis.com, fonts.gstatic.com]  # (or TEMPLAITOR_PDF_FONT_HOSTS, comma separated; none: off)
 //                                                #   web-font style sheets downloaded and embedded in PDFs (the sandbox
@@ -108,6 +109,7 @@ export function loadServiceConfig({ cwd = process.cwd(), file, env = process.env
       maxAttempts: Number(raw.send?.maxAttempts || 6),
       rateLimitPerMinute: Number(raw.send?.rateLimitPerMinute || 120),
       retentionDays: Number(env.TEMPLAITOR_RETENTION_DAYS ?? raw.send?.retentionDays ?? 30),
+      bounceCheckMinutes: Number(raw.send?.bounceCheckMinutes ?? 5),
     },
   }
   if (project) {

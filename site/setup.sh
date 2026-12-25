@@ -666,7 +666,7 @@ hm_logs() {
 }
 hm_setup_token() {
   # without kubectl, or without access to the logs, the notes of the chart say how to get it
-  command -v kubectl >/dev/null 2>&1 && hm_logs >/dev/null 2>&1 || return 0
+  command -v kubectl >/dev/null 2>&1 && hm_logs --tail=1 >/dev/null 2>&1 || return 0
   show_setup_token hm_logs "$1" "kubectl logs -n $NAMESPACE -l app.kubernetes.io/instance=$NAME --tail=-1" \
     "kubectl rollout restart deployment -n $NAMESPACE -l app.kubernetes.io/instance=$NAME"
 }
