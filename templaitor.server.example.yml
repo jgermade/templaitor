@@ -42,6 +42,8 @@ smtp:
   user: templaitor
   # pass: …              # prefer TEMPLAITOR_SMTP_PASS
   from: "templaitor <no-reply@example.com>"
+  # apps: true           # applications without an email service also send with it · false: never. Not set: the
+                         #   owner decides in /admin/ → System SMTP (by default they do not)
 
 send:
   maxAttempts: 6         # retries 30 s → 6 h, then the message is failed (admins can retry it from /history/)

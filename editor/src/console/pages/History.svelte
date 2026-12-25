@@ -139,6 +139,7 @@
     {#if detail.attachments.length}<dt>Attachments</dt><dd>{detail.attachments.join(', ')}</dd>{/if}
     <dt>Created</dt><dd>{when(detail.createdAt)}</dd>
     {#if detail.sentAt}<dt>Sent</dt><dd>{when(detail.sentAt)}</dd>{/if}
+    {#if detail.service}<dt>Email service</dt><dd>{detail.service}</dd>{/if}
     {#if detail.nextAttemptAt}<dt>Next attempt</dt><dd>{when(detail.nextAttemptAt)}</dd>{/if}
     {#if detail.smtpMessageId}<dt>SMTP id</dt><dd class="mono">{detail.smtpMessageId}</dd>{/if}
     <dt>Message id</dt><dd class="mono">{detail.id}</dd>

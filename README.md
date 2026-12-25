@@ -609,7 +609,7 @@ tools do not change: `templaitor editor`, `make up` and `compile` keep working a
 - **Roles**: the **owner** of the instance (exactly one) administers every application, decides who creates
   applications (the owner, by default, or anyone signed in) and can hand the ownership over (also from the
   server: `templaitor owner --email …`). Inside an application: `member` (edits templates, sends tests,
-  reads the send history) · `admin` (also members, SMTP, bounces, API access, retries). Upgraded installations map `owner`/`admin`
+  reads the send history) · `admin` (also members, email services, bounces, API access, retries). Upgraded installations map `owner`/`admin`
   to `admin` and `editor`/`viewer` to `member`.
 - **Applications** with members and invitations by email; `signup: invite` only lets invited emails in (the
   owner can change it in `/admin/`). A new application starts blank or from the demo project.
@@ -624,8 +624,8 @@ tools do not change: `templaitor editor`, `make up` and `compile` keep working a
     applications, a new one).
   - `/history/`: the **send history**, with filters (status, template, recipient, dates) kept in the URL, each
     message's detail (HTML / text preview, attempts, error) and **retry** of a failed message (admins).
-  - `/admin/`: the application (name, members and invitations, SMTP, API keys and clients) and, for the owner,
-    the instance (applications, users, system SMTP, who signs in and who creates applications, ownership).
+  - `/admin/`: the application (name, members and invitations, email services, API keys and clients) and, for the owner,
+    the instance (applications, users, shared email services, system SMTP, who signs in and who creates applications, ownership).
   - `/login/` (sign in; `?next=` comes back), `/account/` (name and passkeys) and `/setup/`.
 
   The editor lives at **`/editor/`** and works on the active application's project; its top bar links to the
@@ -636,8 +636,12 @@ tools do not change: `templaitor editor`, `make up` and `compile` keep working a
   and are materialized into a cache for the engine. **Template versions** follow the storage: with `fs`
   each application's folder is a git repository (created with the application; the image includes git)
   and versions are commits authored by the signed-in user; with `db` they are stored in the database.
-- **Sending service** with each application's **SMTP** (SES, Postmark, Mailgun, Brevo, your own server…;
-  the password is stored encrypted), a persistent **queue** with retries (30 s → 6 h, 6 attempts) and a
+- **Email services**: each application has a list of the SMTP servers it sends with (SES, Postmark, Mailgun, Brevo,
+  your own server…; passwords are stored encrypted) and selects one; `POST /v1/send` can name another
+  (`"service": "Marketing"`). The owner can also **share** services with every application, which use them without
+  seeing the credentials. The **system SMTP** (sign-in codes, invitations) does not send the applications' emails
+  unless the owner allows it, in `/admin/` → *System SMTP* or with `smtp.apps: true` / `TEMPLAITOR_SMTP_APPS=true`.
+- **Sending service** with a persistent **queue** with retries (30 s → 6 h, 6 attempts) and a
   **send history** (the HTML, text and attachments of sent messages are purged after `send.retentionDays`,
   30 by default; the metadata stays):
 
@@ -657,7 +661,7 @@ curl https://templaitor.example.com/v1/send -H "Authorization: Bearer tpl_…" -
 
 | Endpoint | |
 |---|---|
-| `POST /v1/send` | `template` + `lang` + `data` (+ `version`: `3` · `"v3"` · `"latest"` · a revision / version id — sends the template **as it was at that version**; without it, the current files) (hosted) or `subject` + `html` (+ `text`) (raw); `to`/`cc`/`bcc`, `replyTo`, `from` (same domain as the app's); `Idempotency-Key` header → `202 { id, status: "queued" }` |
+| `POST /v1/send` | `template` + `lang` + `data` (+ `version`: `3` · `"v3"` · `"latest"` · a revision / version id — sends the template **as it was at that version**; without it, the current files) (hosted) or `subject` + `html` (+ `text`) (raw); `to`/`cc`/`bcc`, `replyTo`, `from` (same domain as the email service's), `service` (name or id of the email service); `Idempotency-Key` header → `202 { id, status: "queued" }` |
 | `POST /v1/render` | same body, returns `{ subject, html, text, attachments, version }` without sending |
 | `GET /v1/schema?template=` | the template's data contract as JSON Schema (what `data` must fulfil; otherwise `/v1/send` answers 422) |
 | `GET /v1/versions?template=` | versions of a hosted template: `{ number, rev, short, message, author, date }`, newest first |
@@ -810,9 +814,9 @@ up the data volume (SQLite database and application projects). Plan: [`ROADMAP/2
 **Project mode — deploying this repository's templates**: with `TEMPLAITOR_PROJECT=<folder>` (or `project:`)
 the service serves **one** templaitor project — in the Docker image, `/app`: the templates of this repository —
 as the application `project`: the send API (`/v1/send`, `/v1/render`, `/v1/versions`, `/v1/templates`) with
-API keys from `TEMPLAITOR_API_KEYS` (comma separated, ≥ 24 characters), the deployment's SMTP
-(`TEMPLAITOR_SMTP_*`) for the sends, admins from `TEMPLAITOR_ADMINS` (they sign in to see the send history, set
-another SMTP or create more API keys), sign-up by invitation, and a **read-only** editor: the templates change
+API keys from `TEMPLAITOR_API_KEYS` (comma separated, ≥ 24 characters), admins from `TEMPLAITOR_ADMINS` (they sign in to see the send
+history, add email services or create more API keys; with `TEMPLAITOR_SMTP_APPS=true` the project sends with the
+deployment's SMTP, `TEMPLAITOR_SMTP_*`, and needs no email service), sign-up by invitation, and a **read-only** editor: the templates change
 in the repository and are deployed again. No other applications can be created. The image has no `.git`, so
 the version history goes in as a snapshot (`templaitor versions export` → `.templaitor/versions.json`; CI
 and `make docker` run it), and pinned versions keep working. `deploy/docker-compose.yml` and the Helm chart
@@ -821,7 +825,7 @@ and `make docker` run it), and pinned versions keep working. `deploy/docker-comp
 
 ```bash
 docker run -p 3000:3000 -e TEMPLAITOR_SECRET=… -e TEMPLAITOR_PROJECT=/app \
-  -e TEMPLAITOR_API_KEYS=$(openssl rand -hex 24) -e TEMPLAITOR_SMTP_HOST=smtp.example.com … ghcr.io/jgermade/templaitor
+  -e TEMPLAITOR_API_KEYS=$(openssl rand -hex 24) -e TEMPLAITOR_SMTP_HOST=smtp.example.com -e TEMPLAITOR_SMTP_APPS=true … ghcr.io/jgermade/templaitor
 ```
 
 **Database**: SQLite (a file in the data volume) by default — one instance. **Postgres** for several
@@ -867,6 +871,7 @@ src/service/               hosted service (templaitor serve)
   auth.js · mailer.js      email codes, passkeys (WebAuthn), sessions · service emails
   repo.js · db/            data access (portable SQL, async) · SQLite and Postgres adapters, migrations
   storage.js · workspaces.js   fs/db template storage · one project + editor handler per app
+  mail-services.js         email services: the SMTP servers applications send with
   sender.js · netguard.js  send queue and SMTP delivery · SSRF-safe fetch for remote attachments
   versions.js              version store in the database (db storage)
 editor/                    Svelte 5 + Vite SPA (→ dist/editor)

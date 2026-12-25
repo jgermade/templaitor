@@ -26,7 +26,7 @@ fullnameOverride: ""
 project:
   enabled: true
   dir: /app
-  admins: []                   # emails that administer the project (send history, SMTP, more API access)
+  admins: []                   # emails that administer the project (send history, email services, API access)
   apiKeys: []                  # API keys for /v1/* (≥ 24 characters each; stored in the Secret)
 
 config:
@@ -48,6 +48,8 @@ config:
     user: ""
     password: ""               # stored in the Secret
     from: "templaitor <no-reply@example.com>"
+    apps: null                 # true: applications without an email service (the project) also send with it · false:
+                               #   never · null: the owner decides in Admin → System SMTP (by default they do not)
   extraEnv: []                 # more environment variables (list of {name, value} / valueFrom)
 
 # TEMPLAITOR_SECRET encrypts the applications' SMTP passwords: it must stay stable.

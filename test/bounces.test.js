@@ -116,7 +116,7 @@ for (const driver of ['sqlite', ...(PG_URL ? ['postgres'] : [])]) test(`bounces 
   assert.equal((await call('POST', '/auth/code/verify', { email: 'owner@example.com', code })).status, 200)
   const app = (await call('POST', '/apps', { name: 'Acme' })).data
   const base = `/apps/${app.id}`
-  await call('PUT', `${base}/smtp`, { host: 'smtp.example.test', from: 'Acme <no-reply@example.test>' })
+  await call('POST', `${base}/services`, { name: 'Main', host: 'smtp.example.test', from: 'Acme <no-reply@example.test>' })
   const { key } = (await call('POST', `${base}/keys`, { name: 'k' })).data
   const api = (method, url, body) => call(method, url, body, { Authorization: `Bearer ${key}`, Cookie: '' })
   const send = async (to, more = {}) => { const r = await api('POST', '/v1/send', { to, subject: 'Hi', html: '<p>x</p>', ...more }); await service.sender.tick(); return r }

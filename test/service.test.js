@@ -327,7 +327,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     const ada = client(svc)
     await ada.login('jo@example.com')
     const app = (await ada.post('/apps', { name: 'Jwt Co' })).data
-    await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.jwt.test', from: 'Jwt <no-reply@jwt.test>' })
+    await ada.post(`/apps/${app.id}/services`, { name: 'Main', host: 'smtp.jwt.test', from: 'Jwt <no-reply@jwt.test>' })
     const tokenUrl = `${svc.baseUrl}/oauth/token`
     const meta = (await fetch(`${svc.baseUrl}/.well-known/oauth-authorization-server`).then(r => r.json()))
     assert.equal(meta.token_endpoint, tokenUrl)
@@ -468,9 +468,10 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
 
     // without SMTP the app cannot send
     assert.equal((await api('/v1/send', { to: 'x@example.com', subject: 'a', html: '<p>a</p>' })).status, 409)
-    const smtp = await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.acme.test', port: 587, user: 'acme', password: 's3cret', from: 'Acme <no-reply@acme.test>' })
-    assert.deepEqual(smtp.data, { host: 'smtp.acme.test', port: 587, secure: false, user: 'acme', from: 'Acme <no-reply@acme.test>', hasPassword: true })
-    assert.notEqual((await svc.service.repo.appById(app.id)).smtp.passEnc, 's3cret') // encrypted at rest
+    const smtp = await ada.post(`/apps/${app.id}/services`, { name: 'Main', host: 'smtp.acme.test', port: 587, user: 'acme', password: 's3cret', from: 'Acme <no-reply@acme.test>' })
+    assert.equal(smtp.status, 201)
+    assert.deepEqual(smtp.data, { id: smtp.data.id, name: 'Main', shared: false, host: 'smtp.acme.test', port: 587, security: 'starttls', user: 'acme', from: 'Acme <no-reply@acme.test>', hasPassword: true })
+    assert.notEqual((await svc.service.repo.mailService(smtp.data.id)).smtp.passEnc, 's3cret') // encrypted at rest
 
     // hosted template in English, with its demo data
     const data = JSON.parse(JSON.stringify((await import('json5')).default.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../examples/demo/templates/orders/order-confirmation/order-confirmation.json5'), 'utf8'))))
@@ -575,7 +576,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     const ada = client(svc)
     await ada.login('hist@example.com')
     const app = (await ada.post('/apps', { name: 'History' })).data
-    await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.history.test', from: 'History <no-reply@history.test>' })
+    await ada.post(`/apps/${app.id}/services`, { name: 'Main', host: 'smtp.history.test', from: 'History <no-reply@history.test>' })
     const { key } = (await ada.post(`/apps/${app.id}/keys`, { name: 'k' })).data
     const send = (body) => fetch(`${svc.baseUrl}/v1/send`, { method: 'POST', body: JSON.stringify(body), headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' } }).then(r => r.json())
     const a = await send({ to: 'Alice@Example.com', subject: 'One', html: '<p>1</p>' })
@@ -668,7 +669,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal((await own.get('/instance/smtp')).data.fromConfig, false)
     assert.equal((await own.put('/instance/smtp', { host: 'bad host' })).status, 400)
     let smtp = (await own.put('/instance/smtp', { host: 'smtp.system.test', port: 465, user: 'sys', password: 'pw', from: 'templaitor <no-reply@system.test>' })).data
-    assert.deepEqual(smtp, { fromConfig: false, host: 'smtp.system.test', port: 465, security: 'tls', user: 'sys', from: 'templaitor <no-reply@system.test>', hasPassword: true })
+    assert.deepEqual(smtp, { fromConfig: false, host: 'smtp.system.test', port: 465, security: 'tls', user: 'sys', from: 'templaitor <no-reply@system.test>', hasPassword: true, apps: false, appsFromConfig: false })
     smtp = (await own.put('/instance/smtp', { ...smtp, port: 587, security: 'starttls' })).data
     assert.equal(smtp.hasPassword, true)
     assert.equal((await svc.service.systemSmtp()).pass, 'pw')
@@ -693,7 +694,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     const ada = client(svc)
     await ada.login('queue@example.com')
     const app = (await ada.post('/apps', { name: 'Queue App' })).data
-    await ada.put(`/apps/${app.id}/smtp`, { host: 'smtp.queue.test', from: 'Q <no-reply@queue.test>' })
+    await ada.post(`/apps/${app.id}/services`, { name: 'Main', host: 'smtp.queue.test', from: 'Q <no-reply@queue.test>' })
     const { key } = (await ada.post(`/apps/${app.id}/keys`, { name: 'k' })).data
     // Postgres: a second instance on the same database, with its own SMTP transport
     // (SQLite is single-instance: concurrent drains inside one instance)
@@ -774,7 +775,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
     assert.equal((await render({ n: 1 })).status, 400)
     const vlist = (await api('/v1/versions?template=general/welcome')).data
     assert.deepEqual(vlist.versions.map(v => [v.number, v.message]), [[2, 'Second'], [1, 'Initial version']])
-    await dave.put(`/apps/${app.id}/smtp`, { host: 'smtp.versioned.test', from: 'V <no-reply@versioned.test>' })
+    await dave.post(`/apps/${app.id}/services`, { name: 'Main', host: 'smtp.versioned.test', from: 'V <no-reply@versioned.test>' })
     const sent = await api('/v1/send', { template: 'general/welcome', lang: 'en', version: 'v1', to: 'x@example.com' })
     assert.equal(sent.status, 202, JSON.stringify(sent.data))
     assert.equal(sent.data.version.number, 1)
@@ -864,7 +865,7 @@ for (const [driver, pgUrl] of DRIVERS) describe(`hosted service on ${driver}`, (
         await serviceB.storage.sync(wsB.app)
         assert.match((await c.get('/api/template?id=general/welcome')).data.mjml, /Edited on B/)
         // SMTP changed on A is used by B's editor (test sends)
-        await c.put(`/apps/${app.id}/smtp`, { host: 'smtp.b.test', from: 'X <x@b.test>' })
+        await c.post(`/apps/${app.id}/services`, { name: 'Main', host: 'smtp.b.test', from: 'X <x@b.test>' })
         assert.equal((await serviceB.workspaces.get(app.id)).project.smtp.host, 'smtp.b.test')
         await serviceB.close()
       }
@@ -1089,7 +1090,9 @@ test('service: project mode serves one deployed project (read-only, env API keys
     assert.equal(v1.version.number, 1)
     const versions = (await api('/v1/versions?template=customers/email-verification')).data.versions
     assert.deepEqual(versions.map(v => v.message), ['second', 'first'])
-    // sending uses the deployment's SMTP
+    // the deployment's SMTP is for sign-in codes: the project sends with it only when that is allowed
+    assert.equal((await api('/v1/send', { template: 'customers/email-verification', lang: 'en', data, to: 'ada@example.com' })).status, 409)
+    s.config.smtpApps = true
     const sent = await api('/v1/send', { template: 'customers/email-verification', lang: 'en', data, to: 'ada@example.com', version: 2 })
     assert.equal(sent.status, 202, JSON.stringify(sent.data))
     await s.service.sender.tick()

@@ -26,13 +26,15 @@
 //     user: templaitor
 //     pass: …                                    # or TEMPLAITOR_SMTP_PASS
 //     from: "templaitor <no-reply@example.com>"
+//     apps: false                                # (or TEMPLAITOR_SMTP_APPS) true: applications without an email service of
+//                                                #   their own send with it; without this, the owner decides (default: no)
 //   project: .                                   # project mode (or TEMPLAITOR_PROJECT): serve ONE templaitor project —
 //                                                #   e.g. the templates of the repository being deployed — read-only, as the
 //                                                #   application "project"; no other applications can be created
 //   apiKeys: [ … ]                               # project mode (or TEMPLAITOR_API_KEYS, comma separated, ≥ 24 chars
 //                                                #   each): API keys for /v1/*, besides those created in the UI
 //   admins: [ ops@example.com ]                  # project mode (or TEMPLAITOR_ADMINS): admins of the project
-//                                                #   (send history, SMTP, API keys); the system `smtp` sends its emails
+//                                                #   (send history, email services, API keys)
 //   send:
 //     maxAttempts: 6
 //     rateLimitPerMinute: 120                    # per application (API sends)
@@ -102,6 +104,7 @@ export function loadServiceConfig({ cwd = process.cwd(), file, env = process.env
       projects: Object.fromEntries(Object.entries(storage.projects || {}).map(([slug, dir]) => [slug, path.resolve(cwd, dir)])),
     },
     smtp: smtpConfig?.host ? smtpConfig : null,
+    smtpApps: flag(env.TEMPLAITOR_SMTP_APPS || raw.smtp?.apps),
     pdf: {
       fontHosts: fontHosts(env.TEMPLAITOR_PDF_FONT_HOSTS ?? raw.pdf?.fontHosts),
     },
@@ -119,6 +122,9 @@ export function loadServiceConfig({ cwd = process.cwd(), file, env = process.env
   }
   return cfg
 }
+
+/** true · false · null (not set) */
+const flag = (v) => (v == null || v === '' ? null : String(v) === 'true')
 
 function projectConfig(raw, env, cwd) {
   const dir = env.TEMPLAITOR_PROJECT || raw.project
