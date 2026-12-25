@@ -27,6 +27,9 @@ export async function serve({ cwd, file, port, host } = {}) {
   └─────────────────────────────────────────────────────────────────────`)
   }
   console.log(`  data: ${config.dataDir} · database: ${config.database.driver} · storage: ${config.storage.driver} · signup: ${config.signup} · system SMTP: ${(await service.systemSmtp())?.host ?? (service.setupToken ? 'entered at setup' : 'none (codes printed here)')}\n`)
+  if (config.project && !config.smtpApps && !await service.canSend(config.project.slug)) {
+    console.log('  The project has no email service, so it cannot send: add one in Admin → Email services, or set TEMPLAITOR_SMTP_APPS=true to send with the system SMTP\n')
+  }
   const stop = async () => {
     console.log('\nStopping…')
     server.close()

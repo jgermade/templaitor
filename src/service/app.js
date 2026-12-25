@@ -10,12 +10,13 @@ import { createStorage } from './storage.js'
 import { createWorkspaces } from './workspaces.js'
 import { bareAddress, bounceView, createBounces, enhancedStatus, parseBounce, parseBounceForm, suppressionView } from './bounces.js'
 import { createSender, messageView } from './sender.js'
-import { encrypt, hashToken, randomToken, safeEqual } from './crypto.js'
+import { hashToken, randomToken, safeEqual } from './crypto.js'
 import { httpError, readForm, readJson, sendJson } from './http.js'
 import { listTemplates } from '../engine/project.js'
 import { listVersions } from '../engine/versions.js'
 import { templateSchema } from '../engine/message.js'
 import { setPdfSandbox } from '../engine/pdf.js'
+import { createMailServices, mailServiceView } from './mail-services.js'
 import { createSetup, storedSmtp, parseSmtpForm, SECURITY } from './setup.js'
 import { createOAuth, parseScopes, parsePublicKey, checkJwksUri } from './oauth.js'
 
@@ -44,9 +45,10 @@ export async function createService(config, { transportFactory, mailTransportFac
   const setup = createSetup({ config, repo, mailer, auth, log })
   const oauth = createOAuth({ config, repo, log, jwksFetch, jwksRefreshMs })
   const storage = createStorage({ config, repo, log })
-  const workspaces = createWorkspaces({ config, repo, storage })
+  const mailServices = createMailServices({ config, repo, systemSmtp })
+  const workspaces = createWorkspaces({ config, repo, storage, mailServices })
   const bounces = createBounces({ config, repo, imapFactory, log })
-  const sender = createSender({ config, repo, workspaces, bounces, transportFactory, log })
+  const sender = createSender({ config, repo, workspaces, mailServices, bounces, transportFactory, log })
   const origin = new URL(config.baseUrl).origin
 
   // project mode: the application "project" maps the deployed folder; the configured admins administer it
@@ -101,6 +103,7 @@ export async function createService(config, { transportFactory, mailTransportFac
       appCreation: await appCreation(),
       signup: await signupPolicy(config, repo),
       signupDefault: config.signup,
+      systemSmtpApps: await mailServices.systemAllowed(),
       apps: (await repo.allApps()).map(a => ({ id: a.id, slug: a.slug, name: a.name, members: a.members, created_at: a.created_at })),
     }
   }
@@ -111,10 +114,39 @@ export async function createService(config, { transportFactory, mailTransportFac
     // project mode: the templates come from the deployed repository, so the editor is read-only
     ...(isProjectApp(app) ? { project: true, readOnly: true } : {}),
   })
-  const smtpView = (app) => {
-    const s = app.smtp || {}
-    return { host: s.host || '', port: s.port || 587, secure: !!s.secure, user: s.user || '', from: s.from || '', hasPassword: !!s.passEnc }
+  /** Email services of an application: its own, the shared ones (without their settings) and the one it uses */
+  const servicesView = async (app) => {
+    const smtp = await systemSmtp()
+    const allowed = await mailServices.systemAllowed()
+    return {
+      current: app.mail_service ?? null,
+      system: { allowed: allowed && !!smtp, from: allowed && smtp ? smtp.from : null },
+      services: (await mailServices.available(app)).map(s => mailServiceView(s, { full: !!s.app_id })),
+    }
   }
+  const sharedServicesView = async () => {
+    const use = await repo.mailServiceUse()
+    return (await repo.mailServices(null)).map(s => ({ ...mailServiceView(s), apps: use.get(s.id) ?? 0 }))
+  }
+  const serviceOf = async (appId, id) => {
+    const s = await repo.mailService(id)
+    if (!s || s.app_id !== appId) throw httpError(404, 'Email service not found')
+    return s
+  }
+  /** Sends a test email with some SMTP settings (none: the system SMTP) and waits for the server's answer */
+  async function testSmtp(to, { what, detail, smtp }) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw httpError(400, 'Enter a valid email address')
+    try {
+      await mailer.send({
+        to, subject: `${what} test · ${config.appName}`, text: detail,
+        html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(what)} test</title></head><body><p>${escapeHtml(detail)}</p></body></html>`,
+      }, { smtp })
+    } catch (e) {
+      throw httpError(502, `The SMTP server refused the test: ${e.message}`)
+    }
+    return { ok: true, to, via: (smtp ?? await systemSmtp())?.host ?? null }
+  }
+  const testService = (s, to) => testSmtp(to, { what: s.name, detail: `The email service ${s.name} of ${config.baseUrl} works.`, smtp: mailServices.toSmtp(s) })
   const bouncesView = (app) => {
     const s = app.bounces
     return {
@@ -129,12 +161,13 @@ export async function createService(config, { transportFactory, mailTransportFac
   }
   /** The system SMTP (sign-in codes, invitations): from the configuration (read-only here) or stored at setup */
   const systemSmtpView = async () => {
+    const apps = { apps: await mailServices.systemAllowed(), appsFromConfig: config.smtpApps != null }
     if (config.smtp) {
       const c = config.smtp
-      return { fromConfig: true, host: c.host || '', port: c.port, security: c.secure ? 'tls' : 'starttls', user: c.user || '', from: c.from || '', hasPassword: !!c.pass }
+      return { fromConfig: true, host: c.host || '', port: c.port, security: c.secure ? 'tls' : 'starttls', user: c.user || '', from: c.from || '', hasPassword: !!c.pass, ...apps }
     }
     const s = await repo.setting('smtp')
-    return { fromConfig: false, host: s?.host || '', port: s?.port || 587, security: s?.security || 'starttls', user: s?.user || '', from: s?.from || '', hasPassword: !!s?.passEnc }
+    return { fromConfig: false, host: s?.host || '', port: s?.port || 587, security: s?.security || 'starttls', user: s?.user || '', from: s?.from || '', hasPassword: !!s?.passEnc, ...apps }
   }
   const messageOf = async (ctx, minRole = 'member') => {
     const { app, user } = await appFor(ctx, ctx.params.id, minRole)
@@ -236,6 +269,11 @@ export async function createService(config, { transportFactory, mailTransportFac
         if (!SIGNUP.includes(ctx.body.signup)) throw httpError(400, `signup is one of ${SIGNUP.join(', ')}`)
         await repo.setSetting('signup', ctx.body.signup)
       }
+      if (ctx.body.systemSmtpApps !== undefined) {
+        if (typeof ctx.body.systemSmtpApps !== 'boolean') throw httpError(400, 'systemSmtpApps is true or false')
+        if (config.smtpApps != null) throw httpError(409, 'This comes from the configuration (`smtp.apps` or TEMPLAITOR_SMTP_APPS): change it there')
+        await repo.setSetting('systemSmtpApps', ctx.body.systemSmtpApps)
+      }
       return instanceView()
     }],
     ['GET', '/instance/users', async (ctx) => {
@@ -263,20 +301,30 @@ export async function createService(config, { transportFactory, mailTransportFac
     }],
     ['POST', '/instance/smtp/test', async (ctx) => {
       const owner = requireOwner(ctx)
-      const to = normEmail(ctx.body.to || owner.email)
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw httpError(400, 'Enter a valid email address')
-      try {
-        await mailer.send({
-          to,
-          subject: `System SMTP test · ${config.appName}`,
-          text: `The system SMTP of ${config.baseUrl} works: sign-in codes and invitations go out through it.`,
-          html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>System SMTP test</title></head><body><p>The system SMTP of <b>${escapeHtml(config.baseUrl)}</b> works: sign-in codes and invitations go out through it.</p></body></html>`,
-        })
-      } catch (e) {
-        throw httpError(502, `The SMTP server refused the test: ${e.message}`)
-      }
-      const smtp = await systemSmtp()
-      return { ok: true, to, via: smtp?.host ?? null }
+      return testSmtp(normEmail(ctx.body.to || owner.email), {
+        what: 'System SMTP', detail: `The system SMTP of ${config.baseUrl} works: sign-in codes and invitations go out through it.`,
+      })
+    }],
+    // email services shared with every application
+    ['GET', '/instance/services', async (ctx) => { requireOwner(ctx); return sharedServicesView() }],
+    ['POST', '/instance/services', async (ctx) => {
+      requireOwner(ctx)
+      const s = await mailServices.save(null, ctx.body)
+      ctx.status = 201
+      return mailServiceView(s)
+    }],
+    ['PUT', '/instance/services/:sid', async (ctx) => {
+      requireOwner(ctx)
+      return mailServiceView(await mailServices.save(null, ctx.body, await serviceOf(null, ctx.params.sid)))
+    }],
+    ['DELETE', '/instance/services/:sid', async (ctx) => {
+      requireOwner(ctx)
+      await repo.deleteMailService((await serviceOf(null, ctx.params.sid)).id)
+      return { ok: true }
+    }],
+    ['POST', '/instance/services/:sid/test', async (ctx) => {
+      const owner = requireOwner(ctx)
+      return testService(await serviceOf(null, ctx.params.sid), normEmail(ctx.body.to || owner.email))
     }],
     ['POST', '/instance/owner', async (ctx) => {
       const owner = requireOwner(ctx)
@@ -316,7 +364,7 @@ export async function createService(config, { transportFactory, mailTransportFac
     }],
     ['GET', '/apps/:id', async (ctx) => {
       const { app, role } = await appFor(ctx, ctx.params.id)
-      return { ...appView(app, role), smtp: roleAtLeast(role, 'admin') ? smtpView(app) : undefined }
+      return { ...appView(app, role), mailService: roleAtLeast(role, 'admin') ? app.mail_service ?? null : undefined }
     }],
     ['PATCH', '/apps/:id', async (ctx) => {
       const { app } = await appFor(ctx, ctx.params.id, 'admin')
@@ -373,28 +421,39 @@ export async function createService(config, { transportFactory, mailTransportFac
       return { ok: true }
     }],
 
-    // SMTP of the application
-    ['GET', '/apps/:id/smtp', async (ctx) => smtpView((await appFor(ctx, ctx.params.id, 'admin')).app)],
-    ['PUT', '/apps/:id/smtp', async (ctx) => {
+    // email services of the application: its own list, and which one it sends with
+    ['GET', '/apps/:id/services', async (ctx) => servicesView((await appFor(ctx, ctx.params.id, 'admin')).app)],
+    ['POST', '/apps/:id/services', async (ctx) => {
       const { app } = await appFor(ctx, ctx.params.id, 'admin')
-      const b = ctx.body
-      const host = String(b.host || '').trim()
-      if (host && !/^[a-z0-9.-]+$/i.test(host)) throw httpError(400, 'Invalid SMTP host')
-      const port = Number(b.port || 587)
-      if (!Number.isInteger(port) || port < 1 || port > 65535) throw httpError(400, 'Invalid SMTP port')
-      const passEnc = b.password === undefined || b.password === null ? app.smtp?.passEnc || '' : encrypt(config.secret, b.password)
-      await repo.setAppSmtp(app.id, host ? { host, port, secure: !!b.secure, user: String(b.user || ''), passEnc, from: String(b.from || '').trim() } : {})
-      workspaces.invalidate(app.id)
-      return smtpView(await repo.appById(app.id))
+      const s = await mailServices.save(app.id, ctx.body)
+      // the first one is used without further steps
+      if (!app.mail_service) await repo.useMailService(app.id, s.id)
+      ctx.status = 201
+      return mailServiceView(s)
     }],
-    ['POST', '/apps/:id/smtp/test', async (ctx) => {
+    ['PUT', '/apps/:id/services/:sid', async (ctx) => {
+      const { app } = await appFor(ctx, ctx.params.id, 'admin')
+      return mailServiceView(await mailServices.save(app.id, ctx.body, await serviceOf(app.id, ctx.params.sid)))
+    }],
+    ['DELETE', '/apps/:id/services/:sid', async (ctx) => {
+      const { app } = await appFor(ctx, ctx.params.id, 'admin')
+      await repo.deleteMailService((await serviceOf(app.id, ctx.params.sid)).id)
+      return { ok: true }
+    }],
+    ['POST', '/apps/:id/services/:sid/test', async (ctx) => {
       const { app, user } = await appFor(ctx, ctx.params.id, 'admin')
-      const { message } = await sender.enqueue(app, {
-        to: ctx.body.to || user.email,
-        subject: `SMTP test · ${app.name}`,
-        html: `<!doctype html><html lang="en"><head><title>SMTP test</title></head><body><p>The SMTP of <b>${escapeHtml(app.name)}</b> works.</p></body></html>`,
-      }, { userId: user.id })
-      return messageView(message)
+      const s = (await mailServices.available(app)).find(x => x.id === ctx.params.sid)
+      if (!s) throw httpError(404, 'Email service not found')
+      return testService(s, normEmail(ctx.body.to || user.email))
+    }],
+    ['PUT', '/apps/:id/service', async (ctx) => {
+      const { app } = await appFor(ctx, ctx.params.id, 'admin')
+      const id = ctx.body.id ?? null
+      if (id === null) {
+        if (!await mailServices.systemAllowed()) throw httpError(403, 'The owner of this templaitor does not allow applications to send with the system SMTP')
+      } else if (!(await mailServices.available(app)).some(s => s.id === id)) throw httpError(404, 'Email service not found')
+      await repo.useMailService(app.id, id)
+      return servicesView(await repo.appById(app.id))
     }],
 
     // bounces: the mailbox they arrive at and the addresses that get no more emails
@@ -518,7 +577,7 @@ export async function createService(config, { transportFactory, mailTransportFac
       const { app, user, message: m } = await messageOf(ctx, 'admin')
       if (m.status !== 'failed') throw httpError(409, `Only failed messages are retried (this one is ${m.status})`)
       if (m.payload?.purged) throw httpError(409, 'The content of this message was purged (retention): it cannot be sent again')
-      if (!workspaces.smtpOf(app)) throw httpError(409, 'The application has no SMTP configured')
+      if (!await mailServices.smtpOf(app, m.payload.service)) throw httpError(409, NO_SERVICE)
       if (!await repo.retryMessage(app.id, m.id)) throw httpError(409, 'The message changed meanwhile: reload it')
       log?.(`✉ ${m.id} retried by ${user.email}`)
       setImmediate(() => sender.tick().catch(e => log?.(e)))
@@ -747,6 +806,8 @@ export async function createService(config, { transportFactory, mailTransportFac
     setup,
     oauth,
     systemSmtp,
+    /** Whether an application has something to send with */
+    canSend: async (slug) => { const app = await repo.appBySlug(slug); return !!(app && await mailServices.smtpOf(app)) },
     repo,
     mailer,
     sender,

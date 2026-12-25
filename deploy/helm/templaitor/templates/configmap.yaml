@@ -26,4 +26,7 @@ data:
   TEMPLAITOR_SMTP_USER: {{ .user | quote }}
   TEMPLAITOR_SMTP_FROM: {{ .from | quote }}
   {{- end }}
+  {{- if kindIs "bool" .apps }}
+  TEMPLAITOR_SMTP_APPS: {{ .apps | quote }}
+  {{- end }}
   {{- end }}

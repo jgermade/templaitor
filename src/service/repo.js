@@ -106,7 +106,6 @@ export function createRepo(db) {
       return repo.appById(id)
     },
     renameApp: (id, name) => db.run('UPDATE apps SET name = ? WHERE id = ?', name, id),
-    setAppSmtp: (id, smtp) => db.run('UPDATE apps SET smtp = ? WHERE id = ?', JSON.stringify(smtp || {}), id),
     setAppBounces: (id, bounces) => db.run("UPDATE apps SET bounces = ?, bounce_state = '{}' WHERE id = ?", JSON.stringify(bounces || {}), id),
     /** Not when the settings changed during the check */
     setBounceState: (id, state, bounces) => db.run('UPDATE apps SET bounce_state = ? WHERE id = ? AND bounces = ?', JSON.stringify(state), id, JSON.stringify(bounces)),
@@ -123,6 +122,26 @@ export function createRepo(db) {
     deleteUser: (id) => db.run('DELETE FROM users WHERE id = ? AND is_owner = 0', id),
     allApps: async () => (await db.all(`SELECT a.*, (SELECT COUNT(*) FROM memberships m WHERE m.app_id = a.id) AS members
       FROM apps a ORDER BY a.name`)).map(a => ({ ...parseApp(a), members: Number(a.members) })),
+
+    // ── Email services (`appId` null: the ones shared with every application) ──
+    mailServices: async (appId) => (await (appId
+      ? db.all('SELECT * FROM mail_services WHERE app_id = ? ORDER BY name', appId)
+      : db.all('SELECT * FROM mail_services WHERE app_id IS NULL ORDER BY name'))).map(parseMailService),
+    mailService: async (id) => parseMailService(await db.get('SELECT * FROM mail_services WHERE id = ?', id)),
+    async createMailService({ appId, name, smtp }) {
+      const id = randomId()
+      await db.run('INSERT INTO mail_services (id, app_id, name, smtp, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', id, appId, name, JSON.stringify(smtp), now(), now())
+      return repo.mailService(id)
+    },
+    updateMailService: (id, { name, smtp }) => db.run('UPDATE mail_services SET name = ?, smtp = ?, updated_at = ? WHERE id = ?', name, JSON.stringify(smtp), now(), id),
+    /** The applications that used it are left without a service */
+    deleteMailService: (id) => db.tx(async () => {
+      await db.run('UPDATE apps SET mail_service = NULL WHERE mail_service = ?', id)
+      await db.run('DELETE FROM mail_services WHERE id = ?', id)
+    }),
+    useMailService: (appId, id) => db.run('UPDATE apps SET mail_service = ? WHERE id = ?', id, appId),
+    /** Service id → number of applications that send with it */
+    mailServiceUse: async () => new Map((await db.all('SELECT mail_service AS id, COUNT(*) AS n FROM apps WHERE mail_service IS NOT NULL GROUP BY mail_service')).map(r => [r.id, Number(r.n)])),
 
     // ── Memberships and invitations ──
     membership: (appId, userId) => db.get('SELECT * FROM memberships WHERE app_id = ? AND user_id = ?', appId, userId),
@@ -274,8 +293,8 @@ export function createRepo(db) {
         return parseMessage({ ...m, status: 'sending', attempts: Number(m.attempts) + 1 })
       })
     },
-    markSent: (id, smtpMessageId) => db.run("UPDATE messages SET status = 'sent', smtp_message_id = ?, sent_at = ?, updated_at = ?, last_error = NULL WHERE id = ?",
-      smtpMessageId, now(), now(), id),
+    markSent: (id, smtpMessageId, service = null) => db.run("UPDATE messages SET status = 'sent', smtp_message_id = ?, service = ?, sent_at = ?, updated_at = ?, last_error = NULL WHERE id = ?",
+      smtpMessageId, service, now(), now(), id),
     markRetry: (id, error, nextAt) => db.run("UPDATE messages SET status = 'queued', last_error = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?", error, nextAt, now(), id),
     markFailed: (id, error) => db.run("UPDATE messages SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?", error, now(), id),
     /** A message that left but did not reach some recipient (a failed one stays failed) */
@@ -346,7 +365,10 @@ function parseClient(c) {
   return c ? { ...numbers(c), scopes: String(c.scopes || '').split(' ').filter(Boolean), jwks: json(c.jwks, null) } : null
 }
 function parseApp(o) {
-  return o ? { ...numbers(o), smtp: json(o.smtp, {}), bounces: json(o.bounces, {}), bounceState: json(o.bounce_state, {}) } : null
+  return o ? { ...numbers(o), bounces: json(o.bounces, {}), bounceState: json(o.bounce_state, {}) } : null
+}
+function parseMailService(s) {
+  return s ? { ...numbers(s), smtp: json(s.smtp, {}) } : null
 }
 function parsePasskey(p) {
   return p ? { ...numbers(p), transports: json(p.transports, []) } : null

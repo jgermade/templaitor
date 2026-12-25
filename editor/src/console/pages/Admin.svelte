@@ -1,11 +1,11 @@
 <script>
-  // Admin: the active application (settings, members, SMTP, bounces, API access) and, for the owner, the instance
-  // (applications, users, system SMTP, who signs up and creates applications, ownership). Section in the hash.
+  // Admin: the active application (settings, members, email services, bounces, API access) and, for the owner, the instance
+  // (applications, users, shared email services, system SMTP, who signs up and creates applications, ownership). Section in the hash.
   import { onMount } from 'svelte'
   import { session } from '../../lib/service.svelte.js'
   import AppSettings from '../admin/AppSettings.svelte'
   import Members from '../admin/Members.svelte'
-  import Smtp from '../admin/Smtp.svelte'
+  import Services from '../admin/Services.svelte'
   import Bounces from '../admin/Bounces.svelte'
   import ApiAccess from '../admin/ApiAccess.svelte'
   import InstanceApps from '../admin/InstanceApps.svelte'
@@ -20,7 +20,7 @@
       sections: [
         { id: 'application', label: 'Application', component: AppSettings },
         { id: 'members', label: 'Members', component: Members },
-        ...(session.isAdmin ? [{ id: 'smtp', label: 'SMTP', component: Smtp }, { id: 'bounces', label: 'Bounces', component: Bounces }, { id: 'api', label: 'API access', component: ApiAccess }] : []),
+        ...(session.isAdmin ? [{ id: 'services', label: 'Email services', component: Services }, { id: 'bounces', label: 'Bounces', component: Bounces }, { id: 'api', label: 'API access', component: ApiAccess }] : []),
       ],
     },
     session.isOwner && {
@@ -28,6 +28,7 @@
       sections: [
         { id: 'apps', label: 'Applications', component: InstanceApps },
         { id: 'users', label: 'Users', component: Users },
+        { id: 'shared-services', label: 'Shared email services', component: Services, props: { shared: true } },
         { id: 'system-smtp', label: 'System SMTP', component: SystemSmtp },
         { id: 'access', label: 'Access and ownership', component: Access },
       ],
@@ -55,14 +56,14 @@
         <h2>{g.title}</h2>
         <ul>
           {#each g.sections as s (s.id)}
-            <li><a href={`/admin/#${s.id}`} aria-current={s === current ? 'page' : undefined}>{s.label}</a></li>
+            <li><a href={`/admin/#${s.id}`} aria-current={s.id === current.id ? 'page' : undefined}>{s.label}</a></li>
           {/each}
         </ul>
       {/each}
     </nav>
     <section aria-labelledby="section-title">
       <h2 id="section-title" class="stitle">{current.label}</h2>
-      {#key current.id}<current.component />{/key}
+      {#key current.id}<current.component {...current.props} />{/key}
     </section>
   </div>
 {/if}
@@ -77,5 +78,5 @@
   nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   section { min-width: 0; }
   .stitle { margin-top: 0 !important; font-size: 17px !important; }
-  @media (max-width: 720px) { .layout { grid-template-columns: 1fr; } }
+  @media (max-width: 720px) { .layout { grid-template-columns: minmax(0, 1fr); } }
 </style>

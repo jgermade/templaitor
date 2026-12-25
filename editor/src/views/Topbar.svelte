@@ -157,7 +157,7 @@
   {/if}
   {#if session.isService}
     <a class="icon" href="../history/" title="Send history" aria-label="Send history"><Icon name="history" size={17} /></a>
-    <a class="icon" href="../admin/" title="Admin: application, members, SMTP, API access" aria-label="Admin"><Icon name="settings" size={17} /></a>
+    <a class="icon" href="../admin/" title="Admin: application, members, email services, API access" aria-label="Admin"><Icon name="settings" size={17} /></a>
     <a class="account" href="../account/" title={`Account (${session.user?.email ?? ''})`} aria-label="Account">
       <span class="avatar" aria-hidden="true">{(session.user?.name || session.user?.email || '?').slice(0, 1).toUpperCase()}</span>
     </a>

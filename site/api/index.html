@@ -154,7 +154,7 @@
         <li><a href="#instance">Instance</a></li>
         <li><a href="#apps">Applications</a></li>
         <li><a href="#members">Members and invitations</a></li>
-        <li><a href="#smtp">SMTP</a></li>
+        <li><a href="#services">Email services</a></li>
         <li><a href="#keys">API keys</a></li>
         <li><a href="#clients">API clients</a></li>
         <li><a href="#oauth">Token endpoint (private_key_jwt)</a></li>
@@ -183,7 +183,7 @@
         </div>
         <div>
           <h3>Account · <code>/auth</code>, <code>/apps</code></h3>
-          <p>Hosted service only: sign-in with an emailed code or a passkey, applications, members, SMTP, API keys and the send log.
+          <p>Hosted service only: sign-in with an emailed code or a passkey, applications, members, email services, API keys and the send log.
             Session cookie.</p>
         </div>
       </div>
@@ -191,7 +191,7 @@
         <p><strong>Hosted service rules.</strong> Cookie-authenticated writes must come from the service's own origin
           (<code>Origin</code> header), or they are rejected with <code>403</code>. Roles in an application:
           <code>member</code> (the editor API: edits templates and versions, sends tests, reads the send log) and
-          <code>admin</code> (also the application's settings, members, SMTP and API keys). The <strong>owner</strong> of the
+          <code>admin</code> (also the application's settings, members, email services and API keys). The <strong>owner</strong> of the
           instance is an implicit admin of every application. In project mode the templates come from the deployed
           repository: editor writes answer <code>403</code>.</p>
       </div>
@@ -229,7 +229,7 @@
         <h4><span class="m post">POST</span> <code>/v1/send</code> <span class="auth">API key</span></h4>
         <p>Queues an email. Either a <strong>hosted template</strong> rendered with your data in the recipient's language
           (with its attachments, PDFs included), or <strong>raw</strong> HTML you rendered yourself. Delivery uses the
-          application's SMTP and retries with backoff.</p>
+          application's <a href="#services">email service</a> and retries with backoff. <code>409</code> when it has none.</p>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Fields"><table>
           <thead><tr><th scope="col">Field</th><th scope="col">Description</th></tr></thead>
           <tbody>
@@ -241,7 +241,8 @@
             <tr><td><code>subject</code>, <code>html</code>, <code>text</code></td><td>Raw: the message. <code>text</code> defaults to a conversion of <code>html</code>.</td></tr>
             <tr><td><code>attachments</code></td><td>Raw: <code>[{ filename, content (base64) | url, contentType? }]</code>, 20 MB each.</td></tr>
             <tr><td><code>replyTo</code></td><td>Optional reply-to address.</td></tr>
-            <tr><td><code>from</code></td><td>Optional sender; must use the application's domain.</td></tr>
+            <tr><td><code>from</code></td><td>Optional sender; must use the domain of the email service.</td></tr>
+            <tr><td><code>service</code></td><td>Optional: name or id of the email service to send with. Default: the one selected for the application.</td></tr>
           </tbody>
         </table></div>
         <p>Header <code>Idempotency-Key</code> (optional): a retry with the same key returns the original message (<code>200</code>) instead of sending twice.
@@ -272,7 +273,7 @@ HTTP/1.1 202 Accepted
           some recipient did not get it: see <code>bounces</code>, <code>[{ address, status, reason, at }]</code>) · <code>failed</code>.</p>
 <pre tabindex="0"><code>{ "id": "6f1c…", "status": "sent", "kind": "hosted", "template": "orders/order-confirmation",
   "version": null, "locale": "es-ES", "subject": "…", "to": ["ada@example.com"], "cc": [], "bcc": [],
-  "attempts": 1, "attachments": [], "sentBy": { "key": "…" }, "bounces": [], "lastError": null, "smtpMessageId": "&lt;…&gt;", "purged": false,
+  "attempts": 1, "attachments": [], "sentBy": { "key": "…" }, "bounces": [], "service": "Transactional", "lastError": null, "smtpMessageId": "&lt;…&gt;", "purged": false,
   "createdAt": 1764000000000, "sentAt": 1764000001200, "nextAttemptAt": null }</code></pre>
       </section>
 
@@ -622,10 +623,12 @@ HTTP/1.1 202 Accepted
 
       <section class="ep" id="patch-instance" data-route="PATCH /instance">
         <h4><span class="m patch">PATCH</span> <code>/instance</code> <span class="auth">owner</span></h4>
-        <p>Changes the settings: <code>{ appCreation, signup }</code>. <code>appCreation</code>: who creates applications,
+        <p>Changes the settings: <code>{ appCreation, signup, systemSmtpApps }</code>. <code>appCreation</code>: who creates applications,
           <code>owner</code> (default) or <code>anyone</code> signed in (they become the admin of the applications they create,
           and may delete them). <code>signup</code>: who signs in, <code>open</code> (any email) or <code>invite</code> (existing
-          users and invited emails); it overrides <code>signup</code> of the configuration (<code>signupDefault</code>).</p>
+          users and invited emails); it overrides <code>signup</code> of the configuration (<code>signupDefault</code>).
+          <code>systemSmtpApps</code>: whether applications without an <a href="#services">email service</a> send with the system SMTP
+          (<code>false</code> by default; <code>409</code> when the configuration sets it).</p>
       </section>
 
       <section class="ep" id="get-instance-users" data-route="GET /instance/users">
@@ -643,8 +646,9 @@ HTTP/1.1 202 Accepted
       <section class="ep" id="get-instance-smtp" data-route="GET /instance/smtp">
         <h4><span class="m get">GET</span> <code>/instance/smtp</code> <span class="auth">owner</span></h4>
         <p>The system SMTP (sign-in codes, invitations):
-          <code>{ fromConfig, host, port, security, user, from, hasPassword }</code>. <code>fromConfig</code>: it comes from
-          <code>templaitor.server.yml</code> or <code>TEMPLAITOR_SMTP_*</code>, and can only be changed there.</p>
+          <code>{ fromConfig, host, port, security, user, from, hasPassword, apps, appsFromConfig }</code>. <code>fromConfig</code>: it comes from
+          <code>templaitor.server.yml</code> or <code>TEMPLAITOR_SMTP_*</code>, and can only be changed there. <code>apps</code>: applications can send with it
+          (<code>appsFromConfig</code>: that is set in the configuration too).</p>
       </section>
 
       <section class="ep" id="put-instance-smtp" data-route="PUT /instance/smtp">
@@ -659,6 +663,31 @@ HTTP/1.1 202 Accepted
         <p>Sends a test email through the system SMTP: <code>{ to? }</code> (default: the owner) →
           <code>{ ok, to, via }</code> (<code>via</code>: the SMTP host, or <code>null</code> when there is none and the email
           was printed in the server log). <code>502</code> when the SMTP server refuses it.</p>
+      </section>
+
+      <section class="ep" id="get-instance-services" data-route="GET /instance/services">
+        <h4><span class="m get">GET</span> <code>/instance/services</code> <span class="auth">owner</span></h4>
+        <p>The <a href="#services">email services</a> shared with every application, each with the number of applications that selected it (<code>apps</code>).</p>
+      </section>
+
+      <section class="ep" id="post-instance-services" data-route="POST /instance/services">
+        <h4><span class="m post">POST</span> <code>/instance/services</code> <span class="auth">owner</span></h4>
+        <p>Adds one, with the fields of <a href="#post-apps-id-services"><code>POST /apps/:id/services</code></a>.</p>
+      </section>
+
+      <section class="ep" id="put-instance-services-sid" data-route="PUT /instance/services/:sid">
+        <h4><span class="m put">PUT</span> <code>/instance/services/:sid</code> <span class="auth">owner</span></h4>
+        <p>Changes one. Without <code>password</code> the stored one is kept, unless the host changes (<code>400</code>).</p>
+      </section>
+
+      <section class="ep" id="delete-instance-services-sid" data-route="DELETE /instance/services/:sid">
+        <h4><span class="m delete">DELETE</span> <code>/instance/services/:sid</code> <span class="auth">owner</span></h4>
+        <p>Deletes one. The applications that selected it cannot send until they choose another.</p>
+      </section>
+
+      <section class="ep" id="post-instance-services-sid-test" data-route="POST /instance/services/:sid/test">
+        <h4><span class="m post">POST</span> <code>/instance/services/:sid/test</code> <span class="auth">owner</span></h4>
+        <p>Sends a test email with it: <code>{ to? }</code> (default: the owner).</p>
       </section>
 
       <section class="ep" id="post-instance-owner" data-route="POST /instance/owner">
@@ -686,7 +715,7 @@ HTTP/1.1 202 Accepted
 
       <section class="ep" id="get-apps-id" data-route="GET /apps/:id">
         <h4><span class="m get">GET</span> <code>/apps/:id</code></h4>
-        <p>An application; admins also get its <code>smtp</code> settings.</p>
+        <p>An application; admins also get <code>mailService</code>, the id of the <a href="#services">email service</a> it sends with.</p>
       </section>
 
       <section class="ep" id="patch-apps-id" data-route="PATCH /apps/:id">
@@ -732,22 +761,44 @@ HTTP/1.1 202 Accepted
         <p>Removes a member (admin), or leaves the application (yourself).</p>
       </section>
 
-      <h3 id="smtp">SMTP</h3>
-      <section class="ep" id="get-apps-id-smtp" data-route="GET /apps/:id/smtp">
-        <h4><span class="m get">GET</span> <code>/apps/:id/smtp</code> <span class="auth">admin</span></h4>
-        <p>The application's SMTP. The password is never returned.</p>
-<pre tabindex="0"><code>{ "host": "smtp.example.com", "port": 587, "secure": false, "user": "apikey", "from": "Acme &lt;no-reply@acme.com&gt;", "hasPassword": true }</code></pre>
+      <h3 id="services">Email services</h3>
+      <p>The SMTP servers an application sends with: its own list and the one the owner shares with every application. Without one it cannot
+        send: the system SMTP is only used when the owner allows it (<a href="#patch-instance"><code>systemSmtpApps</code></a>).</p>
+      <section class="ep" id="get-apps-id-services" data-route="GET /apps/:id/services">
+        <h4><span class="m get">GET</span> <code>/apps/:id/services</code> <span class="auth">admin</span></h4>
+        <p>The services it can use, the selected one (<code>current</code>; <code>null</code>: the system SMTP if it is allowed, or else none) and whether the
+          system SMTP is allowed. Shared services come without port, user and security. Passwords are never returned.</p>
+<pre tabindex="0"><code>{ "current": "6f1c…", "system": { "allowed": false, "from": null }, "services": [
+  { "id": "6f1c…", "name": "Transactional", "shared": false, "host": "smtp.example.com", "from": "Acme &lt;no-reply@acme.com&gt;",
+    "port": 587, "security": "starttls", "user": "apikey", "hasPassword": true },
+  { "id": "a90b…", "name": "Company", "shared": true, "host": "smtp.example.net", "from": "no-reply@example.net" } ] }</code></pre>
       </section>
 
-      <section class="ep" id="put-apps-id-smtp" data-route="PUT /apps/:id/smtp">
-        <h4><span class="m put">PUT</span> <code>/apps/:id/smtp</code> <span class="auth">admin</span></h4>
-        <p>Sets it: <code>{ host, port?, secure?, user?, password?, from? }</code>. Omit <code>password</code> to keep the stored one
-          (it is stored encrypted); an empty <code>host</code> removes the SMTP.</p>
+      <section class="ep" id="post-apps-id-services" data-route="POST /apps/:id/services">
+        <h4><span class="m post">POST</span> <code>/apps/:id/services</code> <span class="auth">admin</span></h4>
+        <p>Adds one: <code>{ name, host, port?, security?, user?, password?, from }</code> (<code>security</code>: <code>starttls</code> ·
+          <code>tls</code> · <code>none</code>). The password is stored encrypted. The first service of an application is selected.</p>
       </section>
 
-      <section class="ep" id="post-apps-id-smtp-test" data-route="POST /apps/:id/smtp/test">
-        <h4><span class="m post">POST</span> <code>/apps/:id/smtp/test</code> <span class="auth">admin</span></h4>
-        <p>Queues a test email to <code>to</code> (default: you). Returns the message, as in the send log.</p>
+      <section class="ep" id="put-apps-id-services-sid" data-route="PUT /apps/:id/services/:sid">
+        <h4><span class="m put">PUT</span> <code>/apps/:id/services/:sid</code> <span class="auth">admin</span></h4>
+        <p>Changes one of its own, with the same fields. Without <code>password</code> the stored one is kept, unless the host changes (<code>400</code>).</p>
+      </section>
+
+      <section class="ep" id="delete-apps-id-services-sid" data-route="DELETE /apps/:id/services/:sid">
+        <h4><span class="m delete">DELETE</span> <code>/apps/:id/services/:sid</code> <span class="auth">admin</span></h4>
+        <p>Deletes one of its own. If it was the selected one, another has to be chosen.</p>
+      </section>
+
+      <section class="ep" id="post-apps-id-services-sid-test" data-route="POST /apps/:id/services/:sid/test">
+        <h4><span class="m post">POST</span> <code>/apps/:id/services/:sid/test</code> <span class="auth">admin</span></h4>
+        <p>Sends a test email with it, to <code>to</code> (default: you) → <code>{ ok, to, via }</code>. <code>502</code> with the answer of the SMTP server when it refuses it.</p>
+      </section>
+
+      <section class="ep" id="put-apps-id-service" data-route="PUT /apps/:id/service">
+        <h4><span class="m put">PUT</span> <code>/apps/:id/service</code> <span class="auth">admin</span></h4>
+        <p>Selects the service the application sends with: <code>{ id }</code>, one of its own or a shared one. <code>null</code>: the system SMTP
+          (<code>403</code> unless the owner allows it).</p>
       </section>
 
       <h3 id="bounces">Bounces</h3>
@@ -904,7 +955,7 @@ const { access_token } = await res.json() // → Authorization: Bearer tplat_…
       <section class="ep" id="post-apps-id-messages-mid-retry" data-route="POST /apps/:id/messages/:mid/retry">
         <h4><span class="m post">POST</span> <code>/apps/:id/messages/:mid/retry</code> <span class="auth">admin</span></h4>
         <p>Queues a failed message again, with a fresh count of attempts, and returns it. <code>409</code> when it has not
-          failed, when its content was purged by the retention, or when the application has no SMTP.</p>
+          failed, when its content was purged by the retention, or when the application has no email service.</p>
       </section>
 
       <section class="ep" id="get-apps-id-stats" data-route="GET /apps/:id/stats">

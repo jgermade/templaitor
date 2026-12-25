@@ -1,16 +1,13 @@
 <script>
   // System SMTP (owner): sign-in codes and invitations. Read-only when it comes from the configuration.
   import { onMount } from 'svelte'
+  import Checkbox from '../../components/Checkbox.svelte'
   import Choice from '../../components/Choice.svelte'
+  import { SECURITY } from './security.js'
   import { session, svc } from '../../lib/service.svelte.js'
   import { promptDialog } from '../../lib/dialogs.svelte.js'
   import { notify } from '../../lib/notify.svelte.js'
 
-  const SECURITY = [
-    { value: 'starttls', label: 'STARTTLS', icon: 'key', title: 'Port 587: upgrades to TLS' },
-    { value: 'tls', label: 'TLS', icon: 'key', title: 'Port 465: TLS from the start' },
-    { value: 'none', label: 'None', icon: 'x', title: 'Unencrypted (local relays only)' },
-  ]
   let smtp = $state(null)
   let password = $state('')
   let busy = $state(false)
@@ -33,10 +30,14 @@
     const r = await svc.post('/instance/smtp/test', { to })
     notify(r.via ? `Test sent to ${r.to} through ${r.via}` : `No system SMTP: the test was printed in the server log`, r.via ? 'success' : 'warn')
   })
+  const allowApps = (allow) => run(async () => {
+    try { await svc.patch('/instance', { systemSmtpApps: allow }) } finally { smtp = { ...smtp, apps: (await svc.get('/instance/smtp')).apps } }
+    notify(allow ? 'Applications can send with the system SMTP' : 'Applications can no longer send with the system SMTP', 'success')
+  })
   onMount(() => run(async () => { smtp = await svc.get('/instance/smtp') }))
 </script>
 
-<p class="note">Sends the sign-in codes and the invitations of every application. Applications send their own emails with their own SMTP.</p>
+<p class="note">Sends the sign-in codes and the invitations of every application. Applications send their own emails with their email services.</p>
 {#if smtp?.fromConfig}
   <div class="box">
     <p>It comes from the configuration (<code>templaitor.server.yml</code> or <code>TEMPLAITOR_SMTP_*</code>): change it there.</p>
@@ -58,6 +59,15 @@
     <div class="row span2"><button class="primary" disabled={busy}>Save</button><button type="button" onclick={test} disabled={busy || !smtp.host}>Send a test</button></div>
   </form>
   {#if !smtp.host}<p class="note">There is no system SMTP: sign-in codes are printed in the server log.</p>{/if}
+{/if}
+{#if smtp}
+  <h3>Emails of the applications</h3>
+  {#if smtp.appsFromConfig}
+    <p>{smtp.apps ? 'Applications without an email service send with it' : 'Applications cannot send with it'}: set in the configuration (<code>smtp.apps</code> or <code>TEMPLAITOR_SMTP_APPS</code>).</p>
+  {:else}
+    <Checkbox bind:checked={smtp.apps} onchange={(e) => allowApps(e.currentTarget.checked)} disabled={busy}>Applications can send with the system SMTP</Checkbox>
+    <p class="note">For applications without an email service. Their emails share the reputation and the limits of the sign-in codes: if the provider blocks the account, nobody can sign in with a code.</p>
+  {/if}
 {/if}
 
 <style>

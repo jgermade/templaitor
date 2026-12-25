@@ -248,6 +248,26 @@ export const MIGRATIONS = [
   ALTER TABLE apps ADD COLUMN bounces TEXT NOT NULL DEFAULT '{}';
   ALTER TABLE apps ADD COLUMN bounce_state TEXT NOT NULL DEFAULT '{}';
   `,
+
+  // email services: a list for each application and one shared with all of them (app_id NULL). The SMTP that an
+  // application had becomes its first service (`apps.smtp` is not used any more). `messages.service`: name of the
+  // one that delivered it
+  (t) => `
+  CREATE TABLE mail_services (
+    id TEXT PRIMARY KEY,
+    app_id TEXT REFERENCES apps(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    smtp TEXT NOT NULL,
+    created_at ${t.bigint} NOT NULL,
+    updated_at ${t.bigint} NOT NULL
+  );
+  CREATE INDEX mail_services_app ON mail_services(app_id);
+  ALTER TABLE apps ADD COLUMN mail_service TEXT;
+  ALTER TABLE messages ADD COLUMN service TEXT;
+  INSERT INTO mail_services (id, app_id, name, smtp, created_at, updated_at)
+    SELECT 'smtp-' || id, id, 'SMTP', smtp, created_at, created_at FROM apps WHERE smtp <> '{}';
+  UPDATE apps SET mail_service = 'smtp-' || id, smtp = '{}' WHERE smtp <> '{}';
+  `,
 ]
 
 /** Applies the pending migrations (each one in a transaction) */

@@ -8,7 +8,7 @@
 
   const ROLE_OPTIONS = [
     { value: 'member', label: 'Member', icon: 'pencil', title: 'Edits templates and reads the send history' },
-    { value: 'admin', label: 'Admin', icon: 'settings', title: 'Also manages members, SMTP and API access' },
+    { value: 'admin', label: 'Admin', icon: 'settings', title: 'Also manages members, email services and API access' },
   ]
   const app = session.activeApp
   const base = `/apps/${app.id}`

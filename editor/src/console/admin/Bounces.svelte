@@ -61,7 +61,7 @@
     <div class="field span2">
       <label for="b-address">Bounce address</label>
       <input id="b-address" type="email" bind:value={s.address} placeholder="bounces@example.com" aria-describedby="b-address-hint" />
-      <span class="note" id="b-address-hint">Where servers send the notices (the envelope sender). Empty: the From of the SMTP. Some providers choose this address themselves and ignore it.</span>
+      <span class="note" id="b-address-hint">Where servers send the notices (the envelope sender). Empty: the From of the email service. Some providers choose this address themselves and ignore it.</span>
     </div>
     <label class="field"><span>IMAP host</span><input bind:value={s.host} placeholder="imap.example.com" /></label>
     <label class="field"><span>Port</span><input type="number" min="1" max="65535" bind:value={s.port} /></label>

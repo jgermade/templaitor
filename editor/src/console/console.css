@@ -28,4 +28,4 @@
 .console pre { background: #18181b; color: #e4e4e7; padding: 10px; border-radius: 6px; overflow: auto; font-size: 12px; }
 .console code { font-family: var(--mono); font-size: 12px; }
 @media (max-width: 640px) { .console .grid2 { grid-template-columns: 1fr; } }
-.console .scroll { overflow-x: auto; }
+.console .scroll { overflow-x: auto; position: relative; } /* positioned: it also clips its hidden labels (.sr) */

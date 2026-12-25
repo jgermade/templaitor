@@ -88,7 +88,7 @@
   .card .brand { margin-bottom: 16px; }
   .brand .ai { background: linear-gradient(90deg, #8b5cf6, #ec4899); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .top { display: flex; align-items: center; gap: 16px; padding: 8px 20px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-  nav { display: flex; gap: 4px; flex: 1; }
+  nav { display: flex; gap: 4px; flex: 1; flex-wrap: wrap; }
   nav a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: var(--radius); color: #3f3f46; text-decoration: none; font-weight: 500; }
   nav a:hover { background: #f4f4f5; }
   nav a[aria-current="page"] { background: var(--accent-soft); color: #3730a3; }

@@ -143,6 +143,7 @@ export function createRoutes(project) {
         host: project.smtp.host || 'localhost',
         port: Number(project.smtp.port || 1025),
         secure: !!project.smtp.secure,
+        requireTLS: !!project.smtp.requireTLS,
         ...(project.smtp.user ? { auth: { user: project.smtp.user, pass: project.smtp.pass ?? process.env[project.smtp.passEnv || 'SMTP_PASS'] } } : {}),
       })
       const info = await transport.sendMail({

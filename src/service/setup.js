@@ -23,7 +23,7 @@ export const SECURITY = ['starttls', 'tls', 'none']
 export function storedSmtp(secret, s) {
   if (!s?.host) return null
   return {
-    host: s.host, port: s.port, secure: s.security === 'tls', requireTLS: s.security === 'starttls',
+    host: s.host, port: s.port, secure: s.security ? s.security === 'tls' : !!s.secure, requireTLS: s.security === 'starttls',
     user: s.user || '', pass: s.passEnc ? decrypt(secret, s.passEnc) : '', from: s.from || '',
   }
 }
