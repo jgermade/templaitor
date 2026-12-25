@@ -3,6 +3,7 @@
 import crypto from 'node:crypto'
 import { convert as htmlToText } from 'html-to-text'
 import { renderMessage, renderAttachments } from '../engine/message.js'
+import { checkNesting } from '../engine/nesting.js'
 import { httpError } from './http.js'
 import { safeFetch } from './netguard.js'
 import { bareAddress, enhancedStatus } from './bounces.js'
@@ -64,9 +65,10 @@ export function createSender({ config, repo, workspaces, bounces, transportFacto
       if (a.content.length > MAX_ATTACHMENT_BYTES * 1.4) throw httpError(413, `attachments[${i}] is larger than 20 MB`)
       return { filename: String(a.filename), content: a.content, contentType: a.contentType }
     })
+    const text = typeof body.text === 'string' ? body.text : plainText(body.html)
     return {
       kind: 'raw', template: null, version: null, locale: body.lang || null, recipients, from, headers,
-      subject: body.subject.trim(), html: body.html, text: typeof body.text === 'string' ? body.text : htmlToText(body.html, { wordwrap: 80 }),
+      subject: body.subject.trim(), html: body.html, text,
       attachments: attachments.length ? { list: attachments } : null,
       warnings: [],
     }
@@ -206,6 +208,11 @@ export function createSender({ config, repo, workspaces, bounces, transportFacto
       for (const t of transports.values()) t.close?.()
     },
   }
+}
+
+function plainText(html) {
+  checkNesting(html)
+  return htmlToText(html, { wordwrap: 80 })
 }
 
 /** Public view of a message (no payload), with its `bounces` when they are given */

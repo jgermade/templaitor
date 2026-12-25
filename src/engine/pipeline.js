@@ -9,6 +9,7 @@ import { applyParams } from '../shared/imports.js'
 import { isPdf, pdfOptions, pdfOptionProblems, requiredFeatures, injectPrintCss, engineOptions, renderPdf } from './pdf.js'
 import { validatePdf } from './validate.js'
 import { fontHosts } from './web-fonts.js'
+import { checkMjmlNesting, checkNesting } from './nesting.js'
 import { accessibilityReport, imagesWithoutAlt } from './a11y.js'
 import { resolveCommands } from './commands.js'
 import { obfuscate, restore } from './guard.js'
@@ -111,6 +112,7 @@ export async function compileSource(project, { mjml, i18n = {}, links = {}, lang
   const { content: guarded, map } = obfuscate(resolved)
 
   // 6. MJML → HTML
+  checkMjmlNesting(guarded)
   const result = await mjml2html(guarded, { validationLevel: 'soft', minify: false })
   const errors = (result.errors || []).map(e => e.formattedMessage || e.message)
 
@@ -130,6 +132,7 @@ export async function compileSource(project, { mjml, i18n = {}, links = {}, lang
   if (subjectRaw && !/<title>[^<]+<\/title>/.test(html)) html = html.replace(/<title>\s*<\/title>/, `<title>${escapeHtml(subjectRaw)}</title>`)
   // (the .txt is protected too: word-wrap must not split Jinja2 tokens)
   const textGuard = obfuscate(html)
+  checkNesting(textGuard.content)
   const text = restore(htmlToText(textGuard.content, HTML_TO_TEXT_OPTS), textGuard.map)
   const subject = subjectRaw
 
